@@ -356,16 +356,28 @@ describe('CAT-001 discovered categories (§7.1 step 2, §7.2)', () => {
     { name: 'General', path: '/c/general/4', id: 4, enabledByDefault: false },
   ];
 
-  it('re-reads categories after sign-in and stores new ones disabled, keeping earlier choices', async () => {
+  it('skips re-discovering categories during a run when stored categories already exist, and refreshes when empty or requested', async () => {
     const discovered = site({ id: 'fixture', categorySource: 'discovered' });
     delete discovered.builtinCategories;
-    const t = setup({ site: discovered, forum: { discovered: found } });
-    await t.categoryStore.save('fixture', [{ name: 'General', path: '/c/general/4', id: 4, enabledByDefault: true }]);
-    await t.run(plan({ kind: 'topics', count: 1 }));
-    expect(t.categoryStore.saved.get('fixture')).toEqual([
+
+    const cached = setup({ site: discovered, forum: { discovered: found } });
+    await cached.categoryStore.save('fixture', [{ name: 'General', path: '/c/general/4', id: 4, enabledByDefault: true }]);
+    await cached.run(plan({ kind: 'topics', count: 1 }));
+    expect(cached.forum.calls.some((c) => c.op === 'discoverCategories')).toBe(false);
+
+    const refreshed = setup({ site: discovered, forum: { discovered: found } });
+    await refreshed.categoryStore.save('fixture', [{ name: 'General', path: '/c/general/4', id: 4, enabledByDefault: true }]);
+    const p = plan({ kind: 'topics', count: 1 });
+    p.preset.experiments.refreshCategories = true;
+    await refreshed.run(p);
+    expect(refreshed.categoryStore.saved.get('fixture')).toEqual([
       { name: '卡片交流', path: '/c/bank/6', id: 6, enabledByDefault: false },
       { name: 'General', path: '/c/general/4', id: 4, enabledByDefault: true },
     ]);
+
+    const empty = setup({ site: discovered, forum: { discovered: found } });
+    await empty.run(plan({ kind: 'topics', count: 1 }));
+    expect(empty.categoryStore.saved.get('fixture')).toHaveLength(2);
   });
 
   it('leaves the stored list untouched when the site shows the same categories', async () => {

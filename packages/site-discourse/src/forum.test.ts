@@ -4,10 +4,10 @@ import type { Page } from 'playwright-core';
 import { describe, expect, it } from 'vitest';
 import { DiscoLurkCoordinator, type RunEvent, type RunPlanSnapshot } from '@disco-lurk/core';
 import { fixtureSite, VirtualTime } from '@disco-lurk/core/testing';
-import { classifyReturn, discoveredCategories, DiscourseForum, listUrlFor, navigationFailure, sortKept } from './forum';
+import { classifyReturn, discoveredCategories, DiscourseForum, listUrlFor, navigationFailure, parseRateLimit, sortKept } from './forum';
 import { expectedMiss, type ReadOnlyPage } from './page';
 import { StaticPage, timeoutError } from './testing';
-import { usernameFromUrl } from './auth';
+import { usernameFromPreloaded, usernameFromUrl } from './auth';
 import { WHEEL } from './wheel';
 import { loginForm, timingsReceipt, timingsUrlOf } from './session';
 import { parseTimingsBody } from './parse';
@@ -106,6 +106,16 @@ describe('DiscourseForum.readUsername (B04)', () => {
     };
     return page;
   }
+
+  it('reads the name directly from #data-preloaded on the current page without navigating', async () => {
+    const preloaded = JSON.stringify({ currentUser: JSON.stringify({ id: 1, username: 'alice' }) });
+    const html = `<div id="data-preloaded" data-preloaded='${preloaded}'></div>${signedIn}`;
+    const page = new StaticPage('https://time.fly/', html);
+    const { forum } = forumWith(page, { site: docofcard });
+    expect(usernameFromPreloaded(html)).toBe('alice');
+    expect(await forum.readUsername(new AbortController().signal)).toBe('alice');
+    expect(page.navigations).toEqual([]);
+  });
 
   it('docofcard: reads the name from the captured /u/<name>/... redirect', async () => {
     const page = redirecting('https://time.fly/', capturedRedirect, fixture('docofcard', 'trust-level.html'));
@@ -242,16 +252,120 @@ describe('docofcard trust level page while signed out', () => {
     expect(t.time.clock.monotonic()).toBe(start);
   });
 
-  it('reports needs-auth when the table is gone after the reload because the session ended', async () => {
-    const loader = '<div class="docofcard-tools-trust-level-progress-loader"></div>';
+  it('reads the trust level table in a single navigation without an extra reload', async () => {
     const table =
       '<header><a id="current-user"></a></header><table class="docofcard-tools-trust-level-progress__table"><tbody>' +
       '<tr class="is-complete"><th scope="row">进入过的主题</th><td>✓</td><td>9</td><td>5</td></tr></tbody></table>';
-    const page = new StaticPage(TRUST, table);
+    const page = new StaticPage('https://time.fly/', '');
     page.onNavigate = (kind) => {
-      if (kind === 'reload') page.html = loader;
+      if (kind === 'goto') {
+        page.address = 'https://time.fly/u/alice/trust-level';
+        page.html = table;
+      }
     };
-    await expect(read(page)).rejects.toMatchObject({ code: 'needs-auth' });
+    const snapshot = await read(page);
+    expect(snapshot).toMatchObject({ source: 'trust-level-docofcard', username: 'alice' });
+    expect(page.navigations).toEqual([`goto ${TRUST}`]);
+  });
+
+  it('reports needs-auth when the table never renders because the session ended', async () => {
+    const loader = '<div class="docofcard-tools-trust-level-progress-loader"></div>';
+    await expect(read(new StaticPage(TRUST, loader))).rejects.toMatchObject({ code: 'needs-auth' });
+  });
+});
+
+describe('Discourse 429 rate-limit detection and backoff', () => {
+  const site = fixtureSite({ baseUrl: 'https://time.fly', progressSource: 'trust-level-docofcard', progressUrl: 'https://time.fly/my/trust-level' });
+  const rateLimitHtml = '<html><body>您执行此操作的次数过多。请稍等 5 秒后再试。</body></html>';
+  const tableHtml =
+    '<header><a id="current-user"></a></header><table class="docofcard-tools-trust-level-progress__table"><tbody>' +
+    '<tr class="is-complete"><th scope="row">进入过的主题</th><td>✓</td><td>9</td><td>5</td></tr></tbody></table>';
+
+  it('parses Chinese and English Discourse rate-limit messages', () => {
+    expect(parseRateLimit('您执行此操作的次数过多。请稍等 5 秒后再试。')).toEqual({ retryAfterSec: 5 });
+    expect(parseRateLimit('您执行此操作的次数过多。请稍等 2 分钟后再试。')).toEqual({ retryAfterSec: 120 });
+    expect(parseRateLimit('You’ve performed this action too many times. Please wait 5 seconds before trying again.')).toEqual({ retryAfterSec: 5 });
+    expect(parseRateLimit('Too Many Requests')).toEqual({ retryAfterSec: 5 });
+    expect(parseRateLimit('Normal forum content')).toBeNull();
+  });
+
+  it('backs off and retries a full-page 429 response instead of failing with needs-auth', async () => {
+    let hits = 0;
+    const page = new StaticPage('https://time.fly/', '');
+    page.onNavigate = (kind) => {
+      if (kind !== 'goto') return;
+      hits++;
+      page.address = 'https://time.fly/u/alice/trust-level';
+      page.html = hits === 1 ? rateLimitHtml : tableHtml;
+    };
+    const t = forumWith(page, { site });
+    const snapshot = await t.time.drive(t.forum.readProgress('initial', new AbortController().signal));
+    expect(snapshot).toMatchObject({ source: 'trust-level-docofcard', username: 'alice' });
+    expect(hits).toBe(2);
+    expect(t.warnings).toEqual(['rate-limited']);
+    expect(t.time.clock.monotonic()).toBeGreaterThanOrEqual(7_000);
+  });
+
+  it('backs off and reloads when an in-app 429 dialog appears while waiting for content', async () => {
+    const dialogHtml =
+      '<header><a id="current-user"></a></header><div class="dialog-body">您执行此操作的次数过多。请稍等 5 秒后再试。</div>';
+    const okListHtml =
+      '<header><a id="current-user"></a></header><table><tbody>' +
+      '<tr class="topic-list-item" data-topic-id="7"><td><a class="title raw-link raw-topic-link" href="/t/seven/7">Seven</a></td></tr></tbody></table>';
+    let reloads = 0;
+    const page = new StaticPage('https://time.fly/', '');
+    // Simulate SPA shell loading cleanly on goto, then an async XHR 429 dialog appearing before rows render.
+    const origWaitFor = page.waitFor.bind(page);
+    page.waitFor = async (selector: string) => {
+      if (reloads === 0 && selector.includes('topic-list-item')) {
+        page.html = dialogHtml;
+        throw timeoutError(`waitFor ${selector}`);
+      }
+      return origWaitFor(selector);
+    };
+    page.onNavigate = (kind) => {
+      if (kind === 'goto') {
+        page.address = 'https://time.fly/c/general/4';
+        page.html = '<header><a id="current-user"></a></header>';
+      } else if (kind === 'reload') {
+        reloads++;
+        page.html = okListHtml;
+      }
+    };
+    const t = forumWith(page, { site });
+    const batch = await t.time.drive(
+      t.forum.collectTopics({ name: 'general', path: '/c/general/4', id: 4, enabledByDefault: true }, { browseMode: 'quick' }, new AbortController().signal),
+    );
+    expect(batch.topics).toHaveLength(1);
+    expect(reloads).toBe(1);
+    expect(t.warnings).toEqual(['rate-limited']);
+  });
+
+  it('fails with page-timeout rather than needs-auth when 429 persists past all retries', async () => {
+    const page = new StaticPage('https://time.fly/', '');
+    page.onNavigate = () => {
+      page.html = rateLimitHtml;
+    };
+    const t = forumWith(page, { site });
+    await expect(t.time.drive(t.forum.readProgress('initial', new AbortController().signal))).rejects.toMatchObject({ code: 'page-timeout' });
+    expect(t.warnings).toEqual(['rate-limited', 'rate-limited', 'rate-limited']);
+  });
+
+  it('spaces back-to-back full-page navigations to avoid triggering bursts', async () => {
+    const listHtml =
+      '<header><a id="current-user"></a></header><table><tbody>' +
+      '<tr class="topic-list-item" data-topic-id="7"><td><a class="title raw-link raw-topic-link" href="/t/seven/7">Seven</a></td></tr></tbody></table>';
+    const page = new StaticPage('about:blank', listHtml);
+    const navTimes: number[] = [];
+    const t = forumWith(page, { site });
+    page.onNavigate = (kind) => {
+      if (kind === 'goto') navTimes.push(t.time.clock.monotonic());
+    };
+    const signal = new AbortController().signal;
+    await t.time.drive(t.forum.ensureAuthenticated('headless-check', signal));
+    await t.time.drive(t.forum.collectTopics({ name: 'general', path: '/c/general/4', id: 4, enabledByDefault: true }, { browseMode: 'quick' }, signal));
+    expect(navTimes).toHaveLength(2);
+    expect(navTimes[1]! - navTimes[0]!).toBeGreaterThanOrEqual(1_500);
   });
 });
 

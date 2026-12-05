@@ -27,7 +27,7 @@ import {
   type WaitRange,
 } from '@disco-lurk/core';
 import { PageActionSurface, performActions, templatePicker, type Composer, type LikeButton } from './actions';
-import { LOGIN_POLL_MS, pollUntil, usernameFromUrl, usernameOnPage, waitForCurrentUser, waitUntil } from './auth';
+import { LOGIN_POLL_MS, pollUntil, usernameFromPreloaded, usernameFromUrl, usernameOnPage, waitForCurrentUser, waitUntil } from './auth';
 import { expectedMiss, type LoadState, type ReadOnlyPage } from './page';
 import { categoryLinks, floorCounterFromText, parseDocument, parseTopicList, type CategoryLink, type FloorReading } from './parse';
 import { parseConnect } from './progress/connect-linuxdo';
@@ -45,6 +45,7 @@ import {
   CONNECT_AUTHORIZE_PATH,
   CONNECT_READY,
   LIST_END,
+  RATE_LIMIT_DIALOG,
   rowSelector,
   SELECTORS,
   SORTED_BY_POSTS_QUERY,
@@ -62,7 +63,11 @@ const TIMEOUTS = {
   signInPollMs: 1_000,
   connectSettleMs: 2_000,
   visibilityPollMs: 2_000,
+  /** Minimum spacing between back-to-back full-page navigations to avoid Discourse 429 bursts. */
+  minNavGapMs: 1_500,
 } as const;
+const MAX_RATE_LIMIT_RETRIES = 3;
+const MAX_RATE_LIMIT_WAIT_SEC = 65;
 const TITLE_LOG_CHARS = 50;
 /** Room kept for the fixed site header: a title link closer than this to the viewport's top is under it. */
 const TITLE_LINK_HEADER_PX = 100;
@@ -152,6 +157,19 @@ export function navigationFailure(err: unknown): RunFailure {
   return { code, message };
 }
 
+const RATE_LIMIT_RE = /您执行此操作的次数过多|请求过于频繁|performed this action too many times|too many requests|slow down/i;
+const RATE_LIMIT_WAIT_RE = /(?:请稍等|please wait)\s*(\d+)\s*(秒|分钟|seconds?|minutes?)/i;
+
+/** Recognises Discourse's 429 rate-limit message (Chinese or English) and extracts the suggested wait in seconds. */
+export function parseRateLimit(text: string): { retryAfterSec: number } | null {
+  if (!RATE_LIMIT_RE.test(text)) return null;
+  const m = RATE_LIMIT_WAIT_RE.exec(text);
+  if (!m) return { retryAfterSec: 5 };
+  const n = Number(m[1]);
+  const isMinute = m[2] === '分钟' || m[2]!.toLowerCase().startsWith('minute');
+  return { retryAfterSec: Math.max(1, isMinute ? n * 60 : n) };
+}
+
 /** A page read that comes up empty yields `value`; any other failure is rethrown. */
 const fallbackUnlessUnexpected =
   <T>(value: T) =>
@@ -231,6 +249,8 @@ export class DiscourseForum implements ForumPort {
   /** The only holder of the like button and the composer. */
   private readonly actions: PageActionSurface;
   private readonly visibility: VisibilityGate;
+  /** Monotonic timestamp of the last full-page navigation, used to space back-to-back `goto` calls. */
+  private lastNavAt: number | null = null;
 
   constructor(opts: DiscourseForumOptions) {
     this.opts = { warn: () => {}, ...opts };
@@ -251,14 +271,61 @@ export class DiscourseForum implements ForumPort {
     return pauseWithin(this.opts.deps, range, signal);
   }
 
-  private async goto(url: string, signal: AbortSignal, waitUntil: LoadState = 'domcontentloaded'): Promise<void> {
+  private async navigate(action: () => Promise<void>, signal: AbortSignal): Promise<void> {
+    if (this.lastNavAt !== null) {
+      const elapsed = this.opts.deps.clock.monotonic() - this.lastNavAt;
+      if (elapsed < TIMEOUTS.minNavGapMs) {
+        await this.opts.deps.sleeper.sleep(TIMEOUTS.minNavGapMs - elapsed, signal);
+      }
+    }
     try {
-      await untilAbort(this.opts.page.goto(url, waitUntil), signal);
+      await untilAbort(action(), signal);
     } catch (err) {
       if (signal.aborted || isAbortError(err)) throw err;
       const f = navigationFailure(err);
       throw new RunError(f.code, f.message);
+    } finally {
+      this.lastNavAt = this.opts.deps.clock.monotonic();
     }
+  }
+
+  private async backoffRateLimit(limited: { retryAfterSec: number }, attempt: number, url: string, action: string, signal: AbortSignal): Promise<void> {
+    const waitSec = Math.min(MAX_RATE_LIMIT_WAIT_SEC, limited.retryAfterSec + 2 * attempt);
+    this.opts.warn('rate-limited', `Rate limited at ${url}; waiting ${waitSec}s before ${action} (${attempt}/${MAX_RATE_LIMIT_RETRIES})`);
+    await this.opts.deps.sleeper.sleep(waitSec * 1_000, signal);
+  }
+
+  private async goto(url: string, signal: AbortSignal, waitUntil: LoadState = 'domcontentloaded'): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      await this.navigate(() => this.opts.page.goto(url, waitUntil), signal);
+      const limited = await this.detectRateLimit();
+      if (!limited) return;
+      if (attempt > MAX_RATE_LIMIT_RETRIES) {
+        throw new RunError('page-timeout', `Rate limited at ${url} after ${MAX_RATE_LIMIT_RETRIES} retries`);
+      }
+      await this.backoffRateLimit(limited, attempt, url, 'retry', signal);
+    }
+  }
+
+  /**
+   * Reads body text only when `#current-user` is absent (full-page 429); otherwise restricts
+   * matching to `RATE_LIMIT_DIALOG` so ordinary topic text cannot trigger a false positive.
+   */
+  private async detectRateLimit(): Promise<{ retryAfterSec: number } | null> {
+    const [users, dialogs] = await this.opts.page.counts([SELECTORS.currentUser, RATE_LIMIT_DIALOG]).catch(fallbackUnlessUnexpected([0, 0]));
+    if (users === 0) {
+      const body = await this.opts.page.text('body').catch(fallbackUnlessUnexpected(null));
+      if (body) return parseRateLimit(body);
+      const html = await this.opts.page.content().catch(fallbackUnlessUnexpected(''));
+      return parseRateLimit(html.slice(0, 4_000));
+    }
+    if (dialogs === 0) return null;
+    const texts = await this.opts.page.texts(RATE_LIMIT_DIALOG).catch(fallbackUnlessUnexpected([]));
+    for (const d of texts) {
+      const hit = parseRateLimit(d);
+      if (hit) return hit;
+    }
+    return null;
   }
 
   private appears(selector: string, timeout: number, signal: AbortSignal, state: 'attached' | 'visible' = 'attached'): Promise<boolean> {
@@ -294,6 +361,13 @@ export class DiscourseForum implements ForumPort {
   }
 
   async readUsername(signal: AbortSignal): Promise<string | null> {
+    if (this.onSite()) {
+      const fromUrl = usernameFromUrl(this.opts.page.url());
+      if (fromUrl) return fromUrl;
+      const html = await this.opts.page.content().catch(fallbackUnlessUnexpected(''));
+      const fromPreloaded = usernameFromPreloaded(html);
+      if (fromPreloaded) return fromPreloaded;
+    }
     await this.goto(this.url('/my/activity'), signal);
     return untilAbort(usernameOnPage(this.opts.page), signal);
   }
@@ -345,9 +419,17 @@ export class DiscourseForum implements ForumPort {
   /**
    * Whether `selector` renders. A challenge page in a headed window is the person's to solve, so it is
    * waited out like a login, never reloading, and the page is judged again once the challenge is gone.
+   * An in-app 429 rate-limit dialog or page is backed off and retried instead of failing the run.
    */
   private async rendersPastChallenge(selector: string, timeout: number, signal: AbortSignal): Promise<boolean> {
     if (await this.appears(selector, timeout, signal)) return true;
+    for (let attempt = 1; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+      const limited = await this.detectRateLimit();
+      if (!limited) break;
+      await this.backoffRateLimit(limited, attempt, this.opts.page.url(), 'reload', signal);
+      await this.navigate(() => this.opts.page.reload('domcontentloaded'), signal);
+      if (await this.appears(selector, timeout, signal)) return true;
+    }
     if (this.opts.headless || !(await this.challenged())) return false;
     const url = this.opts.page.url();
     const minutes = LOGIN_WAIT_MS / 60_000;
@@ -363,9 +445,10 @@ export class DiscourseForum implements ForumPort {
     return this.appears(selector, timeout, signal);
   }
 
-  /** A list or categories page that never rendered: a lost session or a challenge explains it better than "empty". */
+  /** A list or categories page that never rendered: a challenge, rate limit, or lost session explains it better than "empty". */
   private async explainMissingPage(): Promise<void> {
     if (await this.challenged()) throw new RunError('challenge-detected', `Challenge page at ${this.opts.page.url()}`);
+    if (await this.detectRateLimit()) throw new RunError('page-timeout', `Rate limited at ${this.opts.page.url()}`);
     if ((await this.count(SELECTORS.currentUser)) === 0) throw new RunError('needs-auth', `Signed out of ${this.site.displayName}`);
   }
 
@@ -564,20 +647,14 @@ export class DiscourseForum implements ForumPort {
 
   /** Docofcard: the table's rows mark readiness; the loader stays in the DOM after they render. */
   private async readTrustLevel(url: string, signal: AbortSignal): Promise<LevelSnapshot> {
-    const untilRows = async () => {
-      if (await this.rendersPastChallenge(TRUST_LEVEL_SELECTORS.rows, TRUST_LEVEL_READY_MS, signal)) return;
-      await this.explainMissingPage();
-      const page = parseTrustLevel(await this.content());
-      if (page.state === 'loading') throw new RunError('page-timeout', `No ${TRUST_LEVEL_SELECTORS.rows} within ${TRUST_LEVEL_READY_MS / 1000} s`);
-    };
     await this.goto(url, signal, 'commit');
-    await untilRows();
-    await untilAbort(this.opts.page.reload('commit'), signal);
-    await untilRows();
+    const rendered = await this.rendersPastChallenge(TRUST_LEVEL_SELECTORS.rows, TRUST_LEVEL_READY_MS, signal);
+    if (!rendered) await this.explainMissingPage();
     const parsed = parseTrustLevel(await this.content());
     if (parsed.state !== 'ready') {
-      await this.explainMissingPage();
-      throw new RunError('page-timeout', 'Trust level table disappeared after reload');
+      if (rendered) await this.explainMissingPage();
+      const message = !rendered && parsed.state === 'loading' ? `No ${TRUST_LEVEL_SELECTORS.rows} within ${TRUST_LEVEL_READY_MS / 1000} s` : 'Trust level table did not render';
+      throw new RunError('page-timeout', message);
     }
     // The username comes from where /my/trust-level redirected.
     const user = usernameFromUrl(this.opts.page.url());

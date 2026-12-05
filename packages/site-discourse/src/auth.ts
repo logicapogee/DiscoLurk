@@ -1,5 +1,6 @@
 import { LOGIN_WAIT_MS, systemClock, systemSleeper, type Clock, type InterruptibleSleeper } from '@disco-lurk/core';
 import { expectedMiss, type ReadOnlyPage } from './page';
+import { parseDocument } from './parse';
 import { SELECTORS } from './selectors';
 
 interface PollOptions {
@@ -68,6 +69,25 @@ const USER_PATH = /\/u\/([^/?#]+)/;
 export function usernameFromUrl(url: string): string | null {
   const m = USER_PATH.exec(new URL(url).pathname);
   return m ? decodeURIComponent(m[1]!) : null;
+}
+
+/**
+ * Discourse embeds `currentUser` inside `#data-preloaded[data-preloaded]` on every signed-in HTML
+ * page. Reading it from the current page avoids an extra full-page navigation to `/my/activity`.
+ */
+export function usernameFromPreloaded(html: string): string | null {
+  if (!html.includes('data-preloaded')) return null;
+  const raw = parseDocument(html).querySelector('#data-preloaded, [data-preloaded]')?.getAttribute('data-preloaded');
+  if (!raw) return null;
+  try {
+    const preloaded = JSON.parse(raw) as Record<string, unknown>;
+    const cu = preloaded.currentUser;
+    const user = typeof cu === 'string' ? JSON.parse(cu) : cu;
+    const name = typeof user === 'object' && user !== null ? (user as Record<string, unknown>).username : null;
+    return typeof name === 'string' && name.trim() ? name.trim() : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

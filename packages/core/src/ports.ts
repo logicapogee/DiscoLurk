@@ -112,7 +112,7 @@ export type ReadVerification = 'confirmed' | 'still-unread' | 'indeterminate' | 
 export interface ForumPort {
   readonly site: Site;
   ensureAuthenticated(mode: AuthMode, signal: AbortSignal): Promise<AuthResult>;
-  /** The signed-in user's name, from the site's own pages; null when none of them shows it. Leaves the current page. */
+  /** The signed-in user's name, from the site's own pages; null when none of them shows it. May leave the current page. */
   readUsername(signal: AbortSignal): Promise<string | null>;
   discoverCategories(signal: AbortSignal): Promise<Category[]>;
   /**

@@ -108,6 +108,9 @@ export const topicUrlPattern = (topicId: string) => new RegExp(`/t/[^/?#]+/${top
 export const CHALLENGE_SELECTOR = '#challenge-form, #challenge-stage, #cf-challenge-running, iframe[src*="challenges.cloudflare.com"]';
 export const CHALLENGE_TITLE = /just a moment|attention required|请稍候/i;
 
+/** Discourse error dialogs / banners where an in-app 429 rate-limit message appears. */
+export const RATE_LIMIT_DIALOG = '.dialog-body, .modal-body, .alert-error';
+
 /**
  * Not from the selector table: the header's sign-in control rendered only for anonymous visitors
  * (standard Discourse `.d-header .login-button`, or docofcard's `/pub` public-news landing page guest link).

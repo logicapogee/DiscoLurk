@@ -27,8 +27,6 @@ type BrowseOutcome = { stats: RunStats } & ({ end: 'error'; failure: RunFailure 
 
 /** Always taken, whatever the extra-wait switch says. */
 const AFTER_READING = { minSec: 1, maxSec: 2 };
-/** Taken only with the extra-wait switch on. */
-const BETWEEN_TOPICS = { minSec: 0.5, maxSec: 1.5 };
 /** Discourse's daily like limit shows up as likes that never turn into the liked state. */
 const LIKE_LIMIT_AFTER = 2;
 
@@ -300,7 +298,7 @@ export async function browse(input: BrowseInput): Promise<BrowseOutcome> {
           if (await visitTopic(ctx, topic)) enteredThisRound++;
           if (extraWait.enabled) {
             checkpoint(ctx);
-            await pause(ctx, BETWEEN_TOPICS);
+            await pause(ctx, extraWait);
           }
         }
         checkpoint(ctx);

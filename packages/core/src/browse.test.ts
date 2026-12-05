@@ -217,4 +217,30 @@ describe('Appendix B: 1–2 s after reading, whatever the extra-wait switch says
       expect(gap).toBeLessThanOrEqual(2_000);
     }
   });
+
+  it('uses the configured extraWait range between topics when enabled', async () => {
+    const time = new VirtualTime();
+    const marks: Array<{ op: string; at: number }> = [];
+    class Timed extends FixtureForum {
+      override async enterFromList(...args: Parameters<FixtureForum['enterFromList']>) {
+        marks.push({ op: 'enter', at: time.clock.monotonic() });
+        return super.enterFromList(...args);
+      }
+      override async returnAndVerify(...args: Parameters<FixtureForum['returnAndVerify']>) {
+        const r = await super.returnAndVerify(...args);
+        marks.push({ op: 'returned', at: time.clock.monotonic() });
+        return r;
+      }
+    }
+    const forum = new Timed({ site, sleeper: time.sleeper, topics: rows(5) });
+    const p = plan({ kind: 'topics', count: 3 }, 'quick', true);
+    p.preset.extraWait = { enabled: true, minSec: 5, maxSec: 8 };
+    await time.drive(browse({ plan: p, forum, deps: time.deps(p.seed), categories: [p.preset.categories[0]!], timings: new TimingsTally(), signal: new AbortController().signal, emit: () => {} }));
+    const gaps = marks.flatMap((m, i) => (m.op === 'returned' && marks[i + 1]?.op === 'enter' ? [marks[i + 1]!.at - m.at] : []));
+    expect(gaps).toHaveLength(2);
+    for (const gap of gaps) {
+      expect(gap).toBeGreaterThanOrEqual(5_000);
+      expect(gap).toBeLessThanOrEqual(8_000);
+    }
+  });
 });

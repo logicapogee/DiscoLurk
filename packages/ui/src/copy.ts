@@ -331,7 +331,7 @@ export const copy = {
     notifications: '运行结束、失败、需要登录或被跳过时发送系统通知',
     notifyOnStart: '任务开始时也发送通知',
     reading: '高级阅读参数',
-    readingHint: '新建预设时使用的默认值；已保存的预设不受影响。',
+    readingHint: '仅作为新建预设的默认值；已保存的预设不受影响，请在运行页直接修改。',
     retention: '数据保留',
     historyLimit: '保留的运行历史条数',
     ledgerDays: '访问账本保留天数',

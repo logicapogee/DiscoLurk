@@ -259,7 +259,14 @@ export class DiscoLurkCoordinator implements RunCoordinator {
             warn('baseline-missing', `Initial progress read failed (${why.failure.code}: ${why.failure.message}); continuing without a baseline`);
           }
         }
-        if (runSite.categorySource === 'discovered') await this.refreshCategories(runSite, forum, live, warn);
+        if (runSite.categorySource === 'discovered') {
+          if (plan.preset.experiments.refreshCategories) {
+            await this.refreshCategories(runSite, forum, live, warn);
+          } else {
+            const known = await this.env.categories.load(runSite.id);
+            if (known.length === 0) await this.refreshCategories(runSite, forum, live, warn, known);
+          }
+        }
         const categories =
           runSite.categorySource === 'builtin' && plan.preset.experiments.refreshCategories
             ? await this.refreshBuiltinPaths(plan.preset.categories, forum, live, warn)
@@ -425,17 +432,17 @@ export class DiscoLurkCoordinator implements RunCoordinator {
     });
   }
 
-  /** A discovered site re-reads its categories after every sign-in; a failed read keeps the stored list. */
-  private async refreshCategories(site: Site, forum: ForumPort, signal: AbortSignal, warn: (code: string, message: string) => void) {
+  /** Refreshes a discovered site's stored categories (during health checks, when empty, or when refreshCategories is enabled); a failed read keeps the stored list. */
+  private async refreshCategories(site: Site, forum: ForumPort, signal: AbortSignal, warn: (code: string, message: string) => void, known?: Category[]) {
     try {
       const found = await forum.discoverCategories(signal);
       if (found.length === 0) {
         warn('category-discovery-empty', 'The categories page listed no category');
         return;
       }
-      const known = await this.env.categories.load(site.id);
-      const merged = mergeDiscoveredCategories(known, found);
-      if (JSON.stringify(merged) !== JSON.stringify(known)) await this.env.categories.save(site.id, merged);
+      const existing = known ?? (await this.env.categories.load(site.id));
+      const merged = mergeDiscoveredCategories(existing, found);
+      if (JSON.stringify(merged) !== JSON.stringify(existing)) await this.env.categories.save(site.id, merged);
     } catch (err) {
       const why = classify(err, signal);
       if (why.kind === 'stop') throw err;

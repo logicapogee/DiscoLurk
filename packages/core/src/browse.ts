@@ -1,7 +1,7 @@
 import { addActionReport, emptyStats, toFailure, type RunEvent, type RunFailure, type RunStats } from './events';
 import { rankTopics, type VisitLedger } from './ledger';
 import { sampleTopics, selectCandidates } from './picking';
-import type { ActionPolicy, ActionReport, ForumPort, ReadResult, TopicStrategy, TopicVisit } from './ports';
+import type { ActionPolicy, ActionReport, ForumPort, ReadResult, TopicListSource, TopicStrategy, TopicVisit } from './ports';
 import { isAbortError, pauseWithin, shuffle, throwIfAborted, type RuntimeDeps } from './runtime';
 import { targetReached } from './target';
 import type { TimingsTally } from './timings';
@@ -235,9 +235,10 @@ async function visitTopic(ctx: BrowseContext, topic: TopicCandidate): Promise<bo
   return true;
 }
 
-function pick(ctx: BrowseContext, topics: TopicCandidate[], unreadPosts: boolean): TopicCandidate[] {
+function pick(ctx: BrowseContext, topics: TopicCandidate[], source: TopicListSource): TopicCandidate[] {
   const { preset, ledger, deps } = ctx;
-  const candidates = selectCandidates(topics, deps.random, { unreadPosts });
+  const unreadPosts = source === 'unread' || (preset.unreadOnly && source === 'category');
+  const candidates = selectCandidates(topics, deps.random, { unreadPosts, unreadOnly: preset.unreadOnly });
   if (preset.experiments.smartRanked && ledger) return rankTopics(candidates, ledger, deps.clock.now(), deps.random, preset.samplePerCategory);
   return sampleTopics(candidates, deps.random, preset.samplePerCategory);
 }
@@ -279,9 +280,14 @@ export async function browse(input: BrowseInput): Promise<BrowseOutcome> {
     topicId: null,
     repliedTopics: new Set(),
   };
+  const configuredLists: Array<Exclude<TopicListSource, 'category'>> = [
+    ...(experiments.useNewList ? (['new'] as const) : []),
+    ...(experiments.useUnreadList ? (['unread'] as const) : []),
+  ];
   const strategy: TopicStrategy = {
     browseMode: preset.browseMode,
-    lists: [...(experiments.useNewList ? (['new'] as const) : []), ...(experiments.useUnreadList ? (['unread'] as const) : [])],
+    lists: preset.unreadOnly && configuredLists.length === 0 ? ['new', 'unread'] : configuredLists,
+    ...(preset.unreadOnly ? { fallbackToCategory: false } : {}),
   };
   const { signal } = ctx;
 
@@ -291,8 +297,14 @@ export async function browse(input: BrowseInput): Promise<BrowseOutcome> {
       for (const category of shuffle(input.categories, ctx.deps.random)) {
         checkpoint(ctx);
         const batch = await ctx.forum.collectTopics(category, strategy, signal);
-        if (batch.topics.length === 0) warn(ctx, 'empty-category', `${category.path} rendered no topic rows`);
-        for (const topic of pick(ctx, batch.topics, batch.source === 'unread')) {
+        const picked = pick(ctx, batch.topics, batch.source);
+        if (batch.topics.length === 0) {
+          if (preset.unreadOnly) warn(ctx, 'no-unread', `${category.path} has no unread topics`);
+          else warn(ctx, 'empty-category', `${category.path} rendered no topic rows`);
+        } else if (preset.unreadOnly && picked.length === 0) {
+          warn(ctx, 'no-unread', `${category.path} has no unread topics`);
+        }
+        for (const topic of picked) {
           // A time target can run out during a pause; no topic is entered after that.
           checkpoint(ctx);
           if (await visitTopic(ctx, topic)) enteredThisRound++;

@@ -48,7 +48,7 @@ Usage:
            [--categories <slug|path,...>] [--headed|--headless] [--channel chrome|msedge] [--json]
            [--like [--like-rate <%>] [--reply-like-rate <%>] [--max-reply-likes <n≤4>]]
            [--reply --i-understand-auto-reply-risk [--reply-rate <%>]]
-           [--extra-wait <min>-<max>|off] [--experiments useNewList,useUnreadList,refreshCategories,smartRanked]
+           [--extra-wait <min>-<max>|off] [--unread-only] [--experiments useNewList,useUnreadList,refreshCategories,smartRanked]
   lurk run --preset <id> [--profile <name>] [--headed|--headless] [--channel chrome|msedge] [--json]
 ${SCHEDULE_USAGE}
 ${SITES_USAGE}

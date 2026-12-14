@@ -23,6 +23,7 @@ export function defaultPreset(site: Site, categories: readonly Category[], readi
     extraWait: structuredClone(reading.extraWait),
     samplePerCategory: structuredClone(reading.samplePerCategory),
     quickFloors: { ...DEFAULT_QUICK_FLOORS },
+    unreadOnly: false,
   };
 }
 

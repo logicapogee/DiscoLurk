@@ -33,6 +33,13 @@ describe('lurk run reads LURK_* for options the command line leaves out', () => 
     expect(parsed(['--like'], { LURK_LIKE: '1' }).interaction.like.enabled).toBe(true);
   });
 
+  it('LURK_UNREAD_ONLY turns unread-only on; unset or false leaves it off', () => {
+    expect(parsed([], { LURK_UNREAD_ONLY: 'true' }).unreadOnly).toBe(true);
+    expect(parsed([], { LURK_UNREAD_ONLY: 'false' }).unreadOnly).toBe(false);
+    expect(parsed([], {}).unreadOnly).toBe(false);
+    expect(parsed(['--unread-only'], { LURK_UNREAD_ONLY: '1' }).unreadOnly).toBe(true);
+  });
+
   it('treats empty values as unset, as compose files pass them', () => {
     expect(runArgvWithEnv(['--headless'], { LURK_SITE: '', LURK_RUN_MODE: ' ', LURK_PROXY: '' })).toEqual(['--headless']);
   });

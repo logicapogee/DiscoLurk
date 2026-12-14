@@ -34,9 +34,12 @@ export interface TopicStrategy {
   browseMode: BrowseMode;
   /**
    * Filtered lists to try first, in order; the first that shows a clickable topic is used and the
-   * category's own list is the fallback. Empty or absent means the category's own list only.
+   * category's own list is the fallback unless `fallbackToCategory` is false. Empty or absent means
+   * the category's own list only.
    */
   lists?: ReadonlyArray<Exclude<TopicListSource, 'category'>>;
+  /** When false, empty filtered lists do not fall back to the category's own list. */
+  fallbackToCategory?: boolean;
 }
 
 /** No topics means the list had nothing to click; the category is skipped as `empty-category`. */

@@ -117,6 +117,7 @@ export function runArgvWithEnv(argv: readonly string[], env: Env): string[] {
   if (like === true && !given(argv, 'like')) extra.push('--like');
   const likeRate = percent(env, 'LURK_LIKE_RATE');
   add('like-rate', likeRate === undefined ? undefined : String(likeRate));
+  if (bool(env, 'LURK_UNREAD_ONLY') === true && !given(argv, 'unread-only')) extra.push('--unread-only');
   return [...argv, ...extra];
 }
 
@@ -203,5 +204,6 @@ export function envScheduleArgv(env: Env, defaultTimezone: string): string[] | n
   if (bool(env, 'LURK_LIKE')) argv.push('--like');
   const likeRate = percent(env, 'LURK_LIKE_RATE');
   if (likeRate !== undefined) argv.push('--like-rate', String(likeRate));
+  if (bool(env, 'LURK_UNREAD_ONLY')) argv.push('--unread-only');
   return argv;
 }

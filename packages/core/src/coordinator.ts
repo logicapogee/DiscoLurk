@@ -281,7 +281,10 @@ export class DiscoLurkCoordinator implements RunCoordinator {
             return await verify('target');
           case 'no-progress':
             state('no_progress');
-            return await verify('no-progress', { code: 'no-progress', message: 'A whole round entered no topic' });
+            return await verify('no-progress', {
+              code: 'no-progress',
+              message: plan.preset.unreadOnly ? 'No unread topics left across the enabled categories' : 'A whole round entered no topic',
+            });
           case 'cancelled':
             return await interrupt('browsing', { kind: 'stop', cause: stopRequestOf(live) });
           case 'error':

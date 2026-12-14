@@ -72,7 +72,7 @@ function activeRun(over: Partial<ActiveRun> = {}): ActiveRun {
     seed: 1,
     plannedAt: new Date().toISOString(),
     materializedAt: new Date().toISOString(),
-    preset: { presetId: preset.id, browseMode: 'deep', runMode: { kind: 'endless' }, categories, interaction: preset.interaction, extraWait: preset.extraWait, samplePerCategory: preset.samplePerCategory, quickFloors: { min: 3, max: 5 }, experiments: EXPERIMENTS_OFF },
+    preset: { presetId: preset.id, browseMode: 'deep', runMode: { kind: 'endless' }, categories, interaction: preset.interaction, extraWait: preset.extraWait, samplePerCategory: preset.samplePerCategory, quickFloors: { min: 3, max: 5 }, unreadOnly: false, experiments: EXPERIMENTS_OFF },
   };
   return { runId: 'run-1', presetId: preset.id, presetName: preset.name, plan, startedAt: new Date().toISOString(), state: 'queued', stopping: false, skippingWait: false, ...over };
 }
@@ -195,6 +195,27 @@ describe('run page', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.run.start }));
     await waitFor(() => expect(api.savePreset).toHaveBeenCalled());
     expect(api.savePreset.mock.calls[0]![0].interaction.reply).toMatchObject({ enabled: false, riskAcknowledged: false });
+  });
+
+  it('saves unreadOnly and experiment switches from the run page', async () => {
+    const api = fakeApi();
+    mount(api);
+    const unreadSwitch = screen.getByRole('switch', { name: copy.run.unreadOnly }) as HTMLInputElement;
+    expect(unreadSwitch.checked).toBe(false);
+    fireEvent.click(unreadSwitch);
+    expect(unreadSwitch.checked).toBe(true);
+    expect(screen.getByText(/只刷未读/, { selector: 'p.summary' })).toBeTruthy();
+
+    const smartSwitch = screen.getByRole('switch', { name: copy.run.experimentFlags.smartRanked }) as HTMLInputElement;
+    fireEvent.click(smartSwitch);
+    expect(smartSwitch.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: copy.run.start }));
+    await waitFor(() => expect(api.savePreset).toHaveBeenCalled());
+    expect(api.savePreset.mock.calls[0]![0]).toMatchObject({
+      unreadOnly: true,
+      experiments: { useNewList: false, useUnreadList: false, smartRanked: true, refreshCategories: false },
+    });
   });
 
   it('starts another site while one runs, and shows the running one again on switching back', async () => {

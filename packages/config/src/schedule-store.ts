@@ -126,6 +126,7 @@ const snapshotSchema = z
         extraWait: extraWaitSchema,
         samplePerCategory: sampleSchema,
         quickFloors: sampleSchema.default(() => ({ ...DEFAULT_QUICK_FLOORS })),
+        unreadOnly: z.boolean().default(false),
         experiments: experimentsSchema.optional(),
       })
       .strict(),

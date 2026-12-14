@@ -102,6 +102,7 @@ export function buildScheduleFromArgs(argv: readonly string[], known: (siteId: S
     extraWait: run.extraWait,
     samplePerCategory: { ...DEFAULT_SAMPLE },
     quickFloors: run.quickFloors,
+    unreadOnly: run.unreadOnly,
     experiments: run.experiments,
   };
   return { spec, preset };

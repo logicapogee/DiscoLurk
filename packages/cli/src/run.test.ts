@@ -339,10 +339,11 @@ describe('ACTION-000 likes and replies from the command line (A01, A02, §11.1)'
   });
 
   it('carries the choices into the plan', () => {
-    const args = parseRunArgs(['--like', '--extra-wait', 'off', '--experiments', 'useUnreadList']);
+    const args = parseRunArgs(['--like', '--extra-wait', 'off', '--unread-only', '--experiments', 'useUnreadList']);
     const plan = buildPlan(args, linuxdo.builtinCategories!.slice(0, 1), 1, new Date('2026-10-08T00:00:00Z'));
     expect(plan.preset.interaction.like.enabled).toBe(true);
     expect(plan.preset.extraWait.enabled).toBe(false);
+    expect(plan.preset.unreadOnly).toBe(true);
     expect(plan.preset.experiments?.useUnreadList).toBe(true);
   });
 });

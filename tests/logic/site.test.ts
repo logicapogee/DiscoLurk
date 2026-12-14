@@ -98,6 +98,7 @@ describe('SITE-001 site configuration (§2.2)', () => {
             extraWait: { enabled: false, minSec: 1, maxSec: 3 },
             samplePerCategory: { min: 3, max: 8 },
             quickFloors: { min: 3, max: 5 },
+            unreadOnly: false,
             experiments: { ...EXPERIMENTS_OFF },
           },
         },

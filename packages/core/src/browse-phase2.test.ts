@@ -16,6 +16,7 @@ const OFF: InteractionPolicy = { like: { enabled: false, topicRate: 30, replyRat
 interface PlanOpts {
   browseMode?: BrowseMode;
   interaction?: InteractionPolicy;
+  unreadOnly?: boolean;
   experiments?: ExperimentFlags;
   extraWait?: boolean;
 }
@@ -38,6 +39,7 @@ function plan(runMode: RunMode, o: PlanOpts = {}): RunPlanSnapshot {
       extraWait: { enabled: o.extraWait ?? true, minSec: 1, maxSec: 3 },
       samplePerCategory: { min: 3, max: 8 },
       quickFloors: { min: 3, max: 5 },
+      unreadOnly: o.unreadOnly ?? false,
       experiments: o.experiments ?? { ...EXPERIMENTS_OFF },
     },
   };
@@ -385,6 +387,31 @@ describe('experiments stay off by default (§7.2)', () => {
     expect(topicScore(rows[0]!, undefined, now)).toBeGreaterThan(topicScore(rows[1]!, ledger.get('seen'), now));
     const picked = rankTopics(rows, ledger, now, seededRandom(1), { min: 2, max: 2 });
     expect(picked.map((t) => t.id)).toEqual(['fresh', 'quiet']);
+  });
+});
+
+describe('unreadOnly mode', () => {
+  it('requests /l/new and /l/unread without category fallback by default', async () => {
+    const t = run(plan({ kind: 'topics', count: 2 }, { unreadOnly: true }));
+    await t.go();
+    expect(t.forum.strategies[0]).toMatchObject({ lists: ['new', 'unread'], fallbackToCategory: false });
+  });
+
+  it('respects an explicit single filtered list while keeping fallbackToCategory off', async () => {
+    const t = run(
+      plan({ kind: 'topics', count: 2 }, { unreadOnly: true, experiments: { useNewList: true, useUnreadList: false, refreshCategories: false, smartRanked: false } }),
+    );
+    await t.go();
+    expect(t.forum.strategies[0]).toMatchObject({ lists: ['new'], fallbackToCategory: false });
+  });
+
+  it('skips read-only batches and stops with no-progress + no-unread warnings', async () => {
+    const readOnly = () => [{ id: 'read-1', title: 'r', unread: false, pinned: false }];
+    const t = run(plan({ kind: 'topics', count: 2 }, { unreadOnly: true }), { topics: readOnly });
+    const out = await t.go();
+    expect(out.end).toBe('no-progress');
+    expect(out.stats.attempted.topics).toBe(0);
+    expect(t.events.some((e) => e.type === 'warning' && e.code === 'no-unread')).toBe(true);
   });
 });
 

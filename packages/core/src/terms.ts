@@ -157,6 +157,8 @@ export interface RunPreset {
   samplePerCategory: { min: number; max: number };
   /** Absent means `DEFAULT_QUICK_FLOORS`. */
   quickFloors?: { min: number; max: number };
+  /** When true, only unread topics are browsed (via `/l/new` and `/l/unread`), never falling back to read topics. Absent means false. */
+  unreadOnly?: boolean;
   /** Absent means every experiment is off. */
   experiments?: ExperimentFlags;
 }
@@ -170,6 +172,7 @@ export interface ResolvedPreset {
   extraWait: WaitRange & { enabled: boolean };
   samplePerCategory: { min: number; max: number };
   quickFloors: { min: number; max: number };
+  unreadOnly: boolean;
   experiments: ExperimentFlags;
 }
 

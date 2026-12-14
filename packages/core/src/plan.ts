@@ -31,6 +31,7 @@ export function resolvePreset(preset: RunPreset, categories: readonly Category[]
     extraWait: preset.extraWait,
     samplePerCategory: preset.samplePerCategory,
     quickFloors: preset.quickFloors ?? DEFAULT_QUICK_FLOORS,
+    unreadOnly: preset.unreadOnly ?? false,
     experiments: preset.experiments ?? EXPERIMENTS_OFF,
   });
 }

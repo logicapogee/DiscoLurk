@@ -1,4 +1,4 @@
-import { DEFAULT_RUN_MODE, LIMITS, MAX_REPLY_LIKES, type RunModeSpec } from '@disco-lurk/core';
+import { DEFAULT_RUN_MODE, LIMITS, MAX_REPLY_LIKES, type ExperimentFlags, type RunModeSpec } from '@disco-lurk/core';
 import type { StoredPreset } from '@disco-lurk/server/contract';
 import { useState } from 'preact/hooks';
 import { copy } from '../copy';
@@ -102,5 +102,18 @@ export function QuickFloorsField(props: { value: { min: number; max: number }; o
     <label>
       {copy.run.quickFloors} <RangeInput label={copy.run.quickFloors} value={props.value} lo={1} hi={LIMITS.quickFloors} onChange={props.onChange} />
     </label>
+  );
+}
+
+const EXPERIMENT_KEYS: ReadonlyArray<keyof ExperimentFlags> = ['useNewList', 'useUnreadList', 'smartRanked', 'refreshCategories'];
+
+export function ExperimentsField(props: { value: ExperimentFlags; onChange(e: ExperimentFlags): void }) {
+  const e = props.value;
+  return (
+    <Field label={copy.run.experiments} hint={copy.run.experimentsHint}>
+      {EXPERIMENT_KEYS.map((key) => (
+        <Toggle key={key} label={copy.run.experimentFlags[key]} checked={e[key]} onChange={(on) => props.onChange({ ...e, [key]: on })} />
+      ))}
+    </Field>
   );
 }

@@ -1,9 +1,9 @@
-import { DEFAULT_QUICK_FLOORS, type BrowseMode, type BrowserMode } from '@disco-lurk/core';
+import { DEFAULT_QUICK_FLOORS, EXPERIMENTS_OFF, type BrowseMode, type BrowserMode } from '@disco-lurk/core';
 import type { ActiveRun, StoredPreset } from '@disco-lurk/server/contract';
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { Field, Notice, Segmented, Select } from '../components/fields';
+import { Field, Notice, Segmented, Select, Toggle } from '../components/fields';
 import { LogPanel } from '../components/log';
-import { ExtraWaitField, InteractionField, QuickFloorsField, RunModeField, SampleField } from '../components/preset-fields';
+import { ExperimentsField, ExtraWaitField, InteractionField, QuickFloorsField, RunModeField, SampleField } from '../components/preset-fields';
 import { LevelTable, StatsPanel } from '../components/stats';
 import { apiMessage, attempt, copy, errorText, type Message } from '../copy';
 import { duration, remainingText, runModeSpecText, runModeText } from '../format';
@@ -134,6 +134,7 @@ export function RunPage() {
     browser: copy.run.browsers[headlessOnly ? 'headless' : draft.browserMode],
     target: runModeSpecText(draft.runMode),
     categories: draft.categoryPaths.length,
+    unreadOnly: draft.unreadOnly === true,
     like: onOff(interaction.like.enabled),
     reply: onOff(interaction.reply.enabled),
   });
@@ -233,6 +234,9 @@ export function RunPage() {
                 </div>
               )}
             </Field>
+            <Field label={copy.run.topicFilter} hint={copy.run.unreadOnlyHint}>
+              <Toggle label={copy.run.unreadOnly} checked={draft.unreadOnly === true} onChange={(unreadOnly) => update({ unreadOnly })} />
+            </Field>
             <Field label={copy.run.interaction}>
               <InteractionField value={interaction} onChange={(i) => update({ interaction: i })} />
               <ExtraWaitField value={draft.extraWait} onChange={(extraWait) => update({ extraWait })} />
@@ -248,6 +252,7 @@ export function RunPage() {
             <details class="advanced">
               <summary>{copy.run.advanced}</summary>
               <SampleField value={draft.samplePerCategory} onChange={(samplePerCategory) => update({ samplePerCategory })} />
+              <ExperimentsField value={draft.experiments ?? EXPERIMENTS_OFF} onChange={(experiments) => update({ experiments })} />
             </details>
           </fieldset>
         </form>

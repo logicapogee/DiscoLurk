@@ -83,6 +83,7 @@ export const runPresetSchema = z
     extraWait: extraWaitSchema,
     samplePerCategory: sampleSchema,
     quickFloors: sampleSchema.exactOptional(),
+    unreadOnly: z.boolean().exactOptional(),
     experiments: experimentsSchema.exactOptional(),
   })
   .strict();

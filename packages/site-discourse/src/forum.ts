@@ -245,6 +245,7 @@ export class DiscourseForum implements ForumPort {
   private readonly opts: DiscourseForumOptions & Required<Pick<DiscourseForumOptions, 'warn'>>;
   /** The list page the current topic was entered from; returns and failed entries come back to it. */
   private listUrl: string | null = null;
+  private listSource: TopicListSource | null = null;
   private readonly nextTemplate: () => string | null;
   /** The only holder of the like button and the composer. */
   private readonly actions: PageActionSurface;
@@ -463,10 +464,13 @@ export class DiscourseForum implements ForumPort {
   }
 
   async collectTopics(category: Category, strategy: TopicStrategy, signal: AbortSignal): Promise<TopicBatch> {
+    let last: TopicBatch | null = null;
     for (const source of strategy.lists ?? []) {
       const batch = await this.openList(category, source, strategy.browseMode, signal);
       if (batch.topics.length > 0) return batch;
+      last = batch;
     }
+    if (strategy.fallbackToCategory === false && last) return last;
     return this.openList(category, 'category', strategy.browseMode, signal);
   }
 
@@ -478,6 +482,7 @@ export class DiscourseForum implements ForumPort {
     const listUrl = listUrlFor(this.site, category, browseMode, source);
     await this.goto(listUrl, signal);
     this.listUrl = listUrl;
+    this.listSource = source;
     const rendered = source === 'category' ? SELECTORS.topicRow : `${SELECTORS.topicRow}, ${LIST_END}`;
     if (!(await this.rendersPastChallenge(rendered, TIMEOUTS.listMs, signal)) || (await this.count(SELECTORS.topicRow)) === 0) {
       await this.explainMissingPage();
@@ -578,6 +583,24 @@ export class DiscourseForum implements ForumPort {
     const id = visit.topic.id;
     await untilAbort(this.opts.page.goBack('commit').catch(fallbackUnlessUnexpected(undefined)), signal);
     const row = rowSelector(id);
+    if (this.listSource === 'new' || this.listSource === 'unread') {
+      // Filtered lists (/l/new, /l/unread) drop a topic as soon as Discourse marks it read,
+      // so waiting for the visited row itself would stall for 30s per topic. Wait for the list instead.
+      const listReady = `${SELECTORS.topicRow}, ${LIST_END}`;
+      let onFiltered = await this.appears(listReady, TIMEOUTS.returnRowMs, signal);
+      if (!onFiltered && this.listUrl) {
+        await this.goto(this.listUrl, signal);
+        onFiltered = await this.appears(listReady, TIMEOUTS.listMs, signal);
+      }
+      await this.pause(LAST_FLUSH, signal);
+      if (this.listUrl && !sortKept(this.listUrl, this.opts.page.url())) {
+        this.opts.warn('sort-lost', `Back on ${this.opts.page.url()} instead of ${this.listUrl}; reopening the sorted list`);
+        await this.goto(this.listUrl, signal);
+        onFiltered = await this.appears(listReady, TIMEOUTS.listMs, signal);
+      }
+      if (!onFiltered || (await this.count(row)) === 0) return classifyReturn(visit.topic.unread, null);
+      return classifyReturn(visit.topic.unread, { newTopicBadge: (await this.opts.page.count(`${row} ${SELECTORS.newTopicBadge}`)) > 0 });
+    }
     let found = await this.appears(row, TIMEOUTS.returnRowMs, signal, 'visible');
     if (!found && this.listUrl) {
       // One refresh to re-check before calling it indeterminate.

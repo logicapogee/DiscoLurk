@@ -123,6 +123,7 @@ interface RunArgs extends LoginArgs {
   interaction: InteractionPolicy;
   extraWait: WaitRange & { enabled: boolean };
   quickFloors: { min: number; max: number };
+  unreadOnly: boolean;
   experiments: ExperimentFlags;
   /** Options that were given but have no effect as combined, for stderr. */
   usageWarnings: string[];
@@ -204,6 +205,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
     [REPLY_RISK_FLAG]: { type: 'boolean', default: false },
     'extra-wait': { type: 'string' },
     'quick-floors': { type: 'string' },
+    'unread-only': { type: 'boolean', default: false },
     experiments: { type: 'string' },
   });
   if (v.headed && v.headless) throw new UsageError('--headed and --headless exclude each other');
@@ -239,6 +241,7 @@ export function parseRunArgs(argv: string[]): RunArgs {
     },
     extraWait: parseExtraWait(v['extra-wait']),
     quickFloors: parseQuickFloors(v['quick-floors']),
+    unreadOnly: v['unread-only'],
     experiments: parseExperiments(v.experiments),
     usageWarnings,
   };
@@ -321,6 +324,7 @@ export function buildPlan(args: RunArgs, categories: Category[], seed: number, n
     extraWait: args.extraWait,
     samplePerCategory: { ...DEFAULT_SAMPLE },
     quickFloors: args.quickFloors,
+    unreadOnly: args.unreadOnly,
     experiments: args.experiments,
   };
   return {

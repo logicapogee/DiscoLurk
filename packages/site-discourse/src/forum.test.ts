@@ -552,6 +552,7 @@ describe('B10 password login keeps the credentials out of every report', () => {
         extraWait: { enabled: false, minSec: 1, maxSec: 3 },
         samplePerCategory: { min: 1, max: 1 },
         quickFloors: { min: 3, max: 5 },
+        unreadOnly: false,
         experiments: { useNewList: false, useUnreadList: false, refreshCategories: false, smartRanked: false },
       },
     } as const satisfies RunPlanSnapshot;
@@ -672,6 +673,46 @@ describe('filtered candidate lists (§7.2 useNewList / useUnreadList)', () => {
     const t = forumWith(page);
     const batch = await t.time.drive(t.forum.collectTopics(cat, { browseMode: 'quick', lists: ['new'] }, new AbortController().signal));
     expect(batch).toMatchObject({ source: 'category', topics: [{ id: '3' }] });
+  });
+
+  it('skips the category fallback when fallbackToCategory is false', async () => {
+    const page = new StaticPage('https://linux.do/', '');
+    page.onNavigate = (_kind, url) => {
+      page.address = url ?? page.address;
+      page.html = url?.includes('/l/') ? rows([]) : rows(['3']);
+    };
+    const t = forumWith(page);
+    const batch = await t.time.drive(
+      t.forum.collectTopics(cat, { browseMode: 'quick', lists: ['new', 'unread'], fallbackToCategory: false }, new AbortController().signal),
+    );
+    expect(page.navigations).toEqual(['goto https://linux.do/c/develop/4/l/new', 'goto https://linux.do/c/develop/4/l/unread']);
+    expect(batch).toMatchObject({ source: 'unread', topics: [] });
+  });
+
+  it('returns cleanly from a filtered list when Discourse drops the now-read row', async () => {
+    const page = new StaticPage('https://linux.do/', '');
+    page.onNavigate = (kind, url) => {
+      if (kind === 'goBack') {
+        page.address = 'https://linux.do/c/develop/4/l/new';
+        // Topic 8 was dropped from /l/new after being read; topic 9 remains on the list.
+        page.html = rows(['9'], '<span class="badge badge-notification new-topic"></span>');
+        return;
+      }
+      page.address = url ?? page.address;
+      page.html = rows(['8', '9'], '<span class="badge badge-notification new-topic"></span>');
+    };
+    const t = forumWith(page);
+    const batch = await t.time.drive(
+      t.forum.collectTopics(cat, { browseMode: 'quick', lists: ['new'], fallbackToCategory: false }, new AbortController().signal),
+    );
+    expect(batch.topics.map((r) => r.id)).toEqual(['8', '9']);
+    const startMs = t.time.clock.monotonic();
+    const verification = await t.time.drive(t.forum.returnAndVerify({ topic: batch.topics[0]!, entered: true }, new AbortController().signal));
+    expect(verification).toBe('indeterminate');
+    expect(t.warnings).toEqual([]);
+    expect(page.navigations).toEqual(['goto https://linux.do/c/develop/4/l/new', 'goBack']);
+    // Only the 2–3s LAST_FLUSH pause elapsed, not the 15s+15s returnRowMs timeout.
+    expect(t.time.clock.monotonic() - startMs).toBeLessThan(5_000);
   });
 
   it('asks only for the category list when no filtered list is requested', async () => {

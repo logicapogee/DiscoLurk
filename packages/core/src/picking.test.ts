@@ -36,6 +36,18 @@ describe('PICK-001 three-segment candidate selection (T04, T06)', () => {
     }
     expect(selectCandidates([row('p', true, true)], seededRandom(1))).toEqual([]);
   });
+
+  it('never tops up or falls back to read topics when unreadOnly is enabled', () => {
+    const fewUnread = [row('u1', true), row('r1', false), row('r2', false), row('p1', true, true)];
+    expect(selectCandidates(fewUnread, seededRandom(1), { unreadOnly: true }).map((t) => t.id)).toEqual(['u1']);
+    const onlyRead = [row('r1', false), row('r2', false)];
+    expect(selectCandidates(onlyRead, seededRandom(1), { unreadOnly: true })).toEqual([]);
+    const withUnreadPosts: TopicCandidate[] = [
+      { id: 'up1', title: 't', unread: false, unreadPosts: true, pinned: false },
+      row('r1', false),
+    ];
+    expect(selectCandidates(withUnreadPosts, seededRandom(1), { unreadOnly: true, unreadPosts: true }).map((t) => t.id)).toEqual(['up1']);
+  });
 });
 
 describe('PICK-002 per-category sampling (T07)', () => {

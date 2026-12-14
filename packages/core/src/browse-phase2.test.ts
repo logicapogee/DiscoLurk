@@ -413,6 +413,17 @@ describe('unreadOnly mode', () => {
     expect(out.stats.attempted.topics).toBe(0);
     expect(t.events.some((e) => e.type === 'warning' && e.code === 'no-unread')).toBe(true);
   });
+
+  it('accepts unread-posts rows returned by /l/new (unified Discourse New view in deep mode)', async () => {
+    const unreadPostsOnly = (path: string, call: number): TopicCandidate[] => [
+      { id: `${path}#${call}#0`, title: 'u', unread: false, unreadPosts: true, pinned: false },
+    ];
+    const t = run(plan({ kind: 'topics', count: 2 }, { browseMode: 'deep', unreadOnly: true }), { topics: unreadPostsOnly });
+    const out = await t.go();
+    expect(out.end).toBe('target-reached');
+    expect(out.stats.confirmed.topics).toBeGreaterThanOrEqual(1);
+    expect(t.events.some((e) => e.type === 'warning' && e.code === 'no-unread')).toBe(false);
+  });
 });
 
 describe('visit ledger (§7.2)', () => {

@@ -237,7 +237,9 @@ async function visitTopic(ctx: BrowseContext, topic: TopicCandidate): Promise<bo
 
 function pick(ctx: BrowseContext, topics: TopicCandidate[], source: TopicListSource): TopicCandidate[] {
   const { preset, ledger, deps } = ctx;
-  const unreadPosts = source === 'unread' || (preset.unreadOnly && source === 'category');
+  // Discourse's unified /l/new view (e.g. linux.do) mixes new-topic and unread-posts rows,
+  // and /l/new?order=posts in deep mode can consist entirely of unread-posts rows.
+  const unreadPosts = source !== 'category' || preset.unreadOnly;
   const candidates = selectCandidates(topics, deps.random, { unreadPosts, unreadOnly: preset.unreadOnly });
   if (preset.experiments.smartRanked && ledger) return rankTopics(candidates, ledger, deps.clock.now(), deps.random, preset.samplePerCategory);
   return sampleTopics(candidates, deps.random, preset.samplePerCategory);

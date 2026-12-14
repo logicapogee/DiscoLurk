@@ -1,9 +1,13 @@
-import { mkdir } from 'node:fs/promises';
+import { access, constants, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { RunError, type BrowserChannel } from '@disco-lurk/core';
 import { acquireProfileLock, type ProfileLock } from './profile-lock';
 
 type LaunchPersistentContextOptions = NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>;
+
+export const DISCLAIM_LAUNCHER_ENV = 'LURK_DISCLAIM_LAUNCHER';
+export const DISCLAIM_TARGET_ENV = 'LURK_DISCLAIM_TARGET';
 
 interface LaunchOptions {
   profileDir: string;
@@ -11,6 +15,7 @@ interface LaunchOptions {
   channel: BrowserChannel;
   headless: boolean;
   executablePath?: string;
+  env?: Record<string, string>;
   proxy?: string;
 }
 
@@ -30,6 +35,61 @@ const HEADLESS_VIEWPORT = { width: 1280, height: 1600 } as const;
 export const LAUNCH_ARGS = ['--disable-blink-features=AutomationControlled'];
 export const IGNORE_DEFAULT_ARGS = ['--enable-automation'];
 
+function macosBrowserCandidates(channel: BrowserChannel, home?: string): string[] {
+  const app =
+    channel === 'chrome'
+      ? 'Google Chrome.app/Contents/MacOS/Google Chrome'
+      : 'Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+  return [`/Applications/${app}`, ...(home ? [join(home, 'Applications', app)] : [])];
+}
+
+async function isExecutableFile(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * On macOS desktop runs, the Tauri shell sets `LURK_DISCLAIM_LAUNCHER` to its own binary so Chrome
+ * or Edge is exec'd with `responsibility_spawnattrs_setdisclaim`. Without disclaiming, macOS TCC
+ * attributes the browser's own bundle/data checks to DiscoLurk ("已阻止修改 Mac 上的 App").
+ */
+export async function resolveMacDisclaimLaunch(
+  opts: Pick<LaunchOptions, 'channel' | 'executablePath'>,
+  deps: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    isExecutable?: (path: string) => Promise<boolean>;
+  } = {},
+): Promise<{ executablePath: string; env: Record<string, string> } | null> {
+  if ((deps.platform ?? process.platform) !== 'darwin') return null;
+  const sourceEnv = deps.env ?? process.env;
+  const launcher = sourceEnv[DISCLAIM_LAUNCHER_ENV];
+  if (!launcher) return null;
+  const check = deps.isExecutable ?? isExecutableFile;
+  if (!(await check(launcher))) return null;
+
+  const candidates = opts.executablePath ? [opts.executablePath] : macosBrowserCandidates(opts.channel, sourceEnv.HOME);
+  let target: string | null = null;
+  for (const candidate of candidates) {
+    if (await check(candidate)) {
+      target = candidate;
+      break;
+    }
+  }
+  if (!target) return null;
+
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (v !== undefined && k !== DISCLAIM_LAUNCHER_ENV) env[k] = v;
+  }
+  env[DISCLAIM_TARGET_ENV] = target;
+  return { executablePath: launcher, env };
+}
+
 /**
  * Signals stay with the CLI's stop handlers: a first Ctrl+C is a graceful stop that still reads the
  * progress page, so Playwright must not close the browser on SIGINT/SIGTERM/SIGHUP by itself.
@@ -37,6 +97,7 @@ export const IGNORE_DEFAULT_ARGS = ['--enable-automation'];
 export function launchOptions(opts: Omit<LaunchOptions, 'profileDir' | 'runId'>): LaunchPersistentContextOptions {
   return {
     ...(opts.executablePath ? { executablePath: opts.executablePath } : { channel: opts.channel }),
+    ...(opts.env ? { env: opts.env } : {}),
     headless: opts.headless,
     args: opts.headless ? LAUNCH_ARGS : [...LAUNCH_ARGS, `--window-size=${HEADED_WIDTH},1000`],
     ignoreDefaultArgs: IGNORE_DEFAULT_ARGS,
@@ -54,7 +115,9 @@ export async function launchProfile(opts: LaunchOptions): Promise<BrowserSession
   const lock = await acquireProfileLock(opts.profileDir, opts.runId);
   let context: BrowserContext;
   try {
-    context = await chromium.launchPersistentContext(opts.profileDir, launchOptions(opts));
+    const disclaimed = await resolveMacDisclaimLaunch(opts);
+    const launch = disclaimed ? { ...opts, executablePath: disclaimed.executablePath, env: disclaimed.env } : opts;
+    context = await chromium.launchPersistentContext(opts.profileDir, launchOptions(launch));
   } catch (err) {
     await lock.release();
     const message = String((err as Error).message ?? err);

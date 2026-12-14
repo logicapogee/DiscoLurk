@@ -17,6 +17,11 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_window_state::StateFlags;
 use tokio::sync::{oneshot, watch};
 
+#[cfg(target_os = "macos")]
+mod disclaim;
+#[cfg(target_os = "macos")]
+pub use disclaim::{disclaim_exec, DISCLAIM_TARGET_ENV};
+
 /// Covers reclaiming the Profiles and browsers a dead sidecar left behind, which precedes ready.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -336,13 +341,12 @@ fn drain(app: AppHandle, mut rx: Receiver<CommandEvent>, process: Arc<Process>, 
 /// The sidecar binds 127.0.0.1:0 and mints its token itself, announcing both in one stdout line,
 /// so the token never passes through argv, the environment or a file.
 async fn start(app: &AppHandle, sidecar: &Sidecar) -> Result<SidecarConnection, String> {
-    let (rx, child) = app
-        .shell()
-        .sidecar("lurk")
-        .map_err(|e| e.to_string())?
-        .arg("sidecar")
-        .spawn()
-        .map_err(|e| e.to_string())?;
+    let mut cmd = app.shell().sidecar("lurk").map_err(|e| e.to_string())?.arg("sidecar");
+    #[cfg(target_os = "macos")]
+    if let Ok(exe) = std::env::current_exe() {
+        cmd = cmd.env(disclaim::DISCLAIM_LAUNCHER_ENV, exe);
+    }
+    let (rx, child) = cmd.spawn().map_err(|e| e.to_string())?;
     let process = Arc::new(Process::new(child));
     *sidecar.current.lock().unwrap() = Some(process.clone());
     let (tx, ready_rx) = oneshot::channel();

@@ -825,6 +825,7 @@ dependencies = [
 name = "disco-lurk"
 version = "0.2.3"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "tauri",

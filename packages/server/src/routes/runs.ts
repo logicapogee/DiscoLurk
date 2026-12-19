@@ -59,6 +59,10 @@ export function runRoutes(ctx: AppContext): Route[] {
         const users = await schedules.usersOf(params.id!);
         if (users.length > 0) throw new HttpError(409, 'preset-in-use', `Preset ${params.id} is run by schedule ${users.join(', ')}`);
         if (!(await presets.remove(params.id!))) throw new HttpError(404, 'unknown-preset', `Unknown preset ${params.id}`);
+        if (ctx.settings.get().currentPresetId === params.id) {
+          const next = await ctx.settings.update({ currentPresetId: null });
+          ctx.hub.publish({ type: 'settings', settings: next });
+        }
         return { status: 204 };
       },
     },

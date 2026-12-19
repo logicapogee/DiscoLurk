@@ -1,6 +1,7 @@
-import { DEFAULT_QUICK_FLOORS, EXPERIMENTS_OFF, type BrowseMode, type BrowserMode } from '@disco-lurk/core';
+import { DEFAULT_QUICK_FLOORS, EXPERIMENTS_OFF, LIMITS, type BrowseMode, type BrowserMode } from '@disco-lurk/core';
 import type { ActiveRun, StoredPreset } from '@disco-lurk/server/contract';
 import { useEffect, useMemo, useState } from 'preact/hooks';
+import { ConfirmDialog } from '../components/dialog';
 import { Field, Notice, Segmented, Select, Toggle } from '../components/fields';
 import { LogPanel } from '../components/log';
 import { ExperimentsField, ExtraWaitField, InteractionField, QuickFloorsField, RunModeField, SampleField } from '../components/preset-fields';
@@ -8,6 +9,28 @@ import { LevelTable, StatsPanel } from '../components/stats';
 import { apiMessage, attempt, copy, errorText, type Message } from '../copy';
 import { duration, remainingText, runModeSpecText, runModeText } from '../format';
 import { useStore } from '../store';
+
+type NamingMode = { kind: 'new' | 'rename'; value: string };
+
+function normalizePreset(p: StoredPreset): StoredPreset {
+  return {
+    ...p,
+    unreadOnly: p.unreadOnly ?? false,
+    quickFloors: p.quickFloors ?? DEFAULT_QUICK_FLOORS,
+    experiments: p.experiments ?? EXPERIMENTS_OFF,
+  };
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
+  if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+  if (Array.isArray(b)) return false;
+  const oa = a as Record<string, unknown>;
+  const ob = b as Record<string, unknown>;
+  const ka = Object.keys(oa);
+  return ka.length === Object.keys(ob).length && ka.every((k) => sameValue(oa[k], ob[k]));
+}
 
 /** The run to show for a preset: the one running now, else the newest that finished. */
 function runFor(runs: Record<string, ActiveRun>, presetId: string): ActiveRun | undefined {
@@ -22,15 +45,19 @@ export function RunPage() {
   const [siteId, setSiteId] = useState(current?.siteId ?? state.sites[0]?.site.id ?? '');
   const [draft, setDraft] = useState<StoredPreset | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
-  const [pending, setPending] = useState<'start' | 'refresh' | null>(null);
+  const [pending, setPending] = useState<'start' | 'refresh' | 'save' | 'delete' | null>(null);
   const [proxy, setProxy] = useState('');
-  const [naming, setNaming] = useState<string | null>(null);
+  const [naming, setNaming] = useState<NamingMode | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [, tick] = useState(0);
 
   const site = state.sites.find((s) => s.site.id === siteId);
   const sitePresets = state.presets.filter((p) => p.siteId === siteId);
   const profiles = state.profiles.filter((p) => p.siteId === siteId);
   const profile = profiles.find((p) => p.id === draft?.profileId);
+  const stored = draft ? sitePresets.find((p) => p.id === draft.id) : undefined;
+  const isSaved = stored !== undefined;
+  const dirty = useMemo(() => draft !== null && (!stored || !sameValue(normalizePreset(draft), normalizePreset(stored))), [draft, stored]);
   const run = draft ? runFor(state.runs, draft.id) : undefined;
   const running = run !== undefined && !run.result;
   // A stopped run may still wait minutes for the site's statistics; a second press ends that wait.
@@ -39,19 +66,28 @@ export function RunPage() {
   const live = run ? state.live[run.runId] : undefined;
   const stats = run?.result?.stats ?? live?.stats;
 
-  // Picks the preset to edit when the site changes: the one running there, the current one, any saved one, or the default.
+  const clearTransient = (clearMessage = true) => {
+    setNaming(null);
+    setConfirmDelete(false);
+    if (clearMessage) setMessage(null);
+  };
+
+  const pickSitePreset = (list: readonly StoredPreset[]) => {
+    const runningId = Object.values(store.state.runs).find((r) => !r.result && r.plan.siteId === siteId)?.presetId;
+    return list.find((p) => p.id === runningId) ?? (current?.siteId === siteId ? list.find((p) => p.id === current.id) : undefined) ?? list[0];
+  };
+
+  const fetchDefaultPreset = async (): Promise<StoredPreset> => ({
+    ...(await api.defaultPreset(siteId)),
+    profileId: profiles[0]?.id ?? null,
+  });
+
   useEffect(() => {
     if (!siteId) return;
-    const runningId = Object.values(state.runs).find((r) => !r.result && r.plan.siteId === siteId)?.presetId;
-    const saved = sitePresets.find((p) => p.id === runningId) ?? (current?.siteId === siteId ? current : undefined) ?? sitePresets[0];
-    if (saved) {
-      setDraft(structuredClone(saved));
-      return;
-    }
-    api.defaultPreset(siteId).then(
-      (d) => setDraft({ ...d, profileId: profiles[0]?.id ?? null }),
-      (err: unknown) => setMessage({ kind: 'error', text: errorText(err) }),
-    );
+    clearTransient();
+    const saved = pickSitePreset(sitePresets);
+    if (saved) setDraft(structuredClone(saved));
+    else void fetchDefaultPreset().then(setDraft, (err: unknown) => setMessage({ kind: 'error', text: errorText(err) }));
   }, [siteId]);
 
   useEffect(() => setProxy(profile?.proxy ?? ''), [profile?.id, profile?.proxy]);
@@ -77,11 +113,24 @@ export function RunPage() {
     return saved;
   };
 
+  const persist = async (target: StoredPreset) => {
+    setPending('save');
+    const saved = await attempt(() => save(target), setMessage);
+    setPending(null);
+    if (!saved) return undefined;
+    setDraft(structuredClone(saved));
+    setMessage({ kind: 'ok', text: copy.run.presetSaved(saved.name) });
+    return saved;
+  };
+
   const start = async () => {
     if (!draft.profileId) return setMessage({ kind: 'error', text: apiMessage('no-profile') });
+    clearTransient(false);
     setPending('start');
     await attempt(async () => {
-      const started = await api.startRun((await save(draft)).id);
+      const saved = await save(draft);
+      setDraft(structuredClone(saved));
+      const started = await api.startRun(saved.id);
       store.set({ runs: { ...store.state.runs, [started.runId]: started } });
     }, setMessage);
     setPending(null);
@@ -118,12 +167,29 @@ export function RunPage() {
   };
 
   // An inline name field: WKWebView has no window.prompt.
-  const saveAsNew = async (name: string) => {
+  const submitNaming = async () => {
+    if (!naming || (naming.kind === 'rename' && locked)) return;
+    const trimmed = naming.value.trim();
+    if (!trimmed) return;
+    const target = naming.kind === 'new' ? { ...draft, id: `${siteId}-${Date.now().toString(36)}`, name: trimmed } : { ...draft, name: trimmed };
+    if (await persist(target)) setNaming(null);
+  };
+
+  const deleteCurrent = async () => {
+    setConfirmDelete(false);
+    const target = draft;
+    setPending('delete');
+    const next = await attempt(async () => {
+      await api.deletePreset(target.id);
+      await store.refreshPresets();
+      const picked = pickSitePreset(store.state.presets.filter((p) => p.siteId === siteId));
+      return picked ? structuredClone(picked) : fetchDefaultPreset();
+    }, setMessage);
+    setPending(null);
+    if (!next) return;
     setNaming(null);
-    if (!name.trim()) return;
-    const id = `${siteId}-${Date.now().toString(36)}`;
-    const saved = await attempt(() => save({ ...draft, id, name: name.trim() }), setMessage);
-    if (saved) setDraft(saved);
+    setDraft(next);
+    setMessage({ kind: 'ok', text: copy.run.presetDeleted(target.name) });
   };
 
   const elapsedMs = run ? (run.result?.stats.elapsedMs ?? Date.now() - Date.parse(run.startedAt)) : 0;
@@ -138,15 +204,16 @@ export function RunPage() {
     like: onOff(interaction.like.enabled),
     reply: onOff(interaction.reply.enabled),
   });
-  const locked = running || pending === 'start';
+  const busy = pending === 'start' || pending === 'save' || pending === 'delete';
+  const locked = running || busy;
 
   return (
     <div class="page run-page">
       <h1>{copy.run.title}</h1>
       <div class="columns">
         <form class="panel settings-form" onSubmit={(e) => e.preventDefault()} aria-label={copy.run.title}>
-          {/* Only the preset's own settings lock while it runs, so another site or preset can start alongside it. */}
-          <fieldset disabled={pending === 'start'}>
+          {/* Site/preset switching and save-as-new stay unlocked while running so another run can start alongside it. */}
+          <fieldset disabled={busy}>
             <Field label={copy.run.site}>
               <Select label={copy.run.site} value={siteId} options={state.sites.map((s) => ({ value: s.site.id, label: s.site.displayName }))} onChange={setSiteId} />
             </Field>
@@ -158,17 +225,43 @@ export function RunPage() {
                   options={[...sitePresets.filter((p) => p.id !== draft.id), draft].map((p) => ({ value: p.id, label: p.name }))}
                   onChange={(id) => {
                     const p = sitePresets.find((x) => x.id === id);
-                    if (p) setDraft(structuredClone(p));
+                    if (p) {
+                      setDraft(structuredClone(p));
+                      clearTransient();
+                    }
                   }}
                 />
                 {naming === null ? (
-                  <button type="button" onClick={() => setNaming(`${draft.name} 2`)}>
-                    {copy.run.newPreset}
-                  </button>
+                  <>
+                    <button type="button" disabled={locked} onClick={() => setNaming({ kind: 'rename', value: draft.name })}>
+                      {copy.run.renamePreset}
+                    </button>
+                    <button type="button" onClick={() => setNaming({ kind: 'new', value: `${draft.name} 2` })}>
+                      {copy.run.newPreset}
+                    </button>
+                    <button type="button" class="danger" disabled={!isSaved || locked} onClick={() => setConfirmDelete(true)}>
+                      {copy.run.deletePreset}
+                    </button>
+                  </>
                 ) : (
                   <>
-                    <input type="text" aria-label={copy.run.newPresetName} value={naming} maxLength={60} onInput={(e) => setNaming((e.currentTarget as HTMLInputElement).value)} />
-                    <button type="button" class="primary" onClick={() => void saveAsNew(naming)}>
+                    <input
+                      type="text"
+                      aria-label={naming.kind === 'new' ? copy.run.newPresetName : copy.run.renamePresetName}
+                      value={naming.value}
+                      maxLength={LIMITS.nameLength}
+                      disabled={naming.kind === 'rename' && locked}
+                      onInput={(e) => setNaming({ ...naming, value: (e.currentTarget as HTMLInputElement).value })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void submitNaming();
+                        } else if (e.key === 'Escape') {
+                          setNaming(null);
+                        }
+                      }}
+                    />
+                    <button type="button" class="primary" disabled={!naming.value.trim() || (naming.kind === 'rename' && locked)} onClick={() => void submitNaming()}>
                       {copy.common.save}
                     </button>
                     <button type="button" onClick={() => setNaming(null)}>
@@ -261,6 +354,7 @@ export function RunPage() {
           <div class="panel">
             <div class="panel-head">
               <h3>{copy.run.summary}</h3>
+              {dirty && !running && <span class="chip">{copy.run.presetUnsaved}</span>}
             </div>
             <p class="summary">{summary}</p>
             {message && <Notice kind={message.kind}>{message.text}</Notice>}
@@ -270,9 +364,14 @@ export function RunPage() {
                   {canSkipWait ? copy.run.skipWait : run.stopping ? copy.run.stopping : copy.run.stop}
                 </button>
               ) : (
-                <button type="button" class="primary big" onClick={start} disabled={pending === 'start'}>
-                  {pending === 'start' ? copy.run.starting : copy.run.start}
-                </button>
+                <>
+                  <button type="button" class="primary big" onClick={start} disabled={busy}>
+                    {pending === 'start' ? copy.run.starting : copy.run.start}
+                  </button>
+                  <button type="button" class="big" onClick={() => void persist(draft)} disabled={busy || !dirty}>
+                    {pending === 'save' ? copy.run.savingPreset : copy.run.savePreset}
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -314,6 +413,17 @@ export function RunPage() {
       </div>
       {run && <LogPanel api={api} runId={run.runId} events={events} />}
       {!run && <p class="muted">{copy.run.noRun}</p>}
+      {confirmDelete && (
+        <ConfirmDialog
+          title={copy.run.deletePreset}
+          confirmLabel={copy.common.delete}
+          danger
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => void deleteCurrent()}
+        >
+          <p>{copy.run.deletePresetBody(draft.name)}</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

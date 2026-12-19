@@ -77,10 +77,17 @@ function activeRun(over: Partial<ActiveRun> = {}): ActiveRun {
   return { runId: 'run-1', presetId: preset.id, presetName: preset.name, plan, startedAt: new Date().toISOString(), state: 'queued', stopping: false, skippingWait: false, ...over };
 }
 
-function fakeApi() {
+function fakeApi(initialPresets: StoredPreset[] = [preset]) {
+  let saved = [...initialPresets];
   const api = {
-    savePreset: vi.fn(async (p: StoredPreset) => p),
-    presets: vi.fn(async () => [preset]),
+    savePreset: vi.fn(async (p: StoredPreset) => {
+      saved = [...saved.filter((x) => x.id !== p.id), p];
+      return p;
+    }),
+    deletePreset: vi.fn(async (id: string) => {
+      saved = saved.filter((x) => x.id !== id);
+    }),
+    presets: vi.fn(async () => saved),
     startRun: vi.fn(async () => activeRun()),
     stopRun: vi.fn(async () => activeRun({ state: 'stopping', stopping: true })),
     defaultPreset: vi.fn(async () => preset),
@@ -247,6 +254,67 @@ describe('run page', () => {
     fireEvent.change(siteSelect(), { target: { value: 'linuxdo' } });
     await waitFor(() => expect((screen.getByRole('combobox', { name: copy.run.preset }) as HTMLSelectElement).value).toBe('linuxdo-default'));
     expect(screen.getAllByRole('button', { name: copy.run.stop })).toHaveLength(1);
+  });
+
+  it('saves preset changes in place without starting a run', async () => {
+    const api = fakeApi();
+    mount(api);
+
+    const saveBtn = () => screen.getByRole('button', { name: copy.run.savePreset }) as HTMLButtonElement;
+    expect(saveBtn().disabled).toBe(true);
+    expect(screen.queryByText(copy.run.presetUnsaved)).toBeNull();
+
+    const unreadSwitch = screen.getByRole('switch', { name: copy.run.unreadOnly });
+    fireEvent.click(unreadSwitch);
+    expect(saveBtn().disabled).toBe(false);
+    expect(screen.getByText(copy.run.presetUnsaved)).toBeTruthy();
+
+    fireEvent.click(unreadSwitch);
+    expect(saveBtn().disabled).toBe(true);
+
+    fireEvent.click(unreadSwitch);
+    fireEvent.click(saveBtn());
+    await screen.findByText(copy.run.presetSaved(preset.name));
+    expect(api.savePreset).toHaveBeenCalledWith(expect.objectContaining({ id: preset.id, unreadOnly: true }));
+    expect(api.startRun).not.toHaveBeenCalled();
+    expect(saveBtn().disabled).toBe(true);
+    expect(screen.queryByText(copy.run.presetUnsaved)).toBeNull();
+  });
+
+  it('renames the current preset and saves a new copy inline', async () => {
+    const api = fakeApi();
+    mount(api);
+
+    fireEvent.click(screen.getByRole('button', { name: copy.run.renamePreset }));
+    const renameInput = screen.getByRole('textbox', { name: copy.run.renamePresetName }) as HTMLInputElement;
+    expect(renameInput.value).toBe(preset.name);
+    fireEvent.input(renameInput, { target: { value: '日常深度' } });
+    fireEvent.click(screen.getByRole('button', { name: copy.common.save }));
+    await screen.findByText(copy.run.presetSaved('日常深度'));
+    expect(api.savePreset).toHaveBeenCalledWith(expect.objectContaining({ id: preset.id, name: '日常深度' }));
+
+    fireEvent.click(screen.getByRole('button', { name: copy.run.newPreset }));
+    const newInput = screen.getByRole('textbox', { name: copy.run.newPresetName }) as HTMLInputElement;
+    fireEvent.input(newInput, { target: { value: '快速巡检' } });
+    fireEvent.click(screen.getByRole('button', { name: copy.common.save }));
+    await screen.findByText(copy.run.presetSaved('快速巡检'));
+    const secondCall = api.savePreset.mock.calls[1]![0];
+    expect(secondCall.name).toBe('快速巡检');
+    expect(secondCall.id).not.toBe(preset.id);
+    expect(secondCall.id.startsWith('linuxdo-')).toBe(true);
+  });
+
+  it('deletes a saved preset after confirmation and falls back to the remaining preset', async () => {
+    const second: StoredPreset = { ...preset, id: 'linuxdo-light', name: 'LINUX DO 轻量' };
+    const api = fakeApi([preset, second]);
+    mount(api, undefined, { presets: [preset, second] });
+
+    fireEvent.click(screen.getByRole('button', { name: copy.run.deletePreset }));
+    await screen.findByRole('dialog');
+    fireEvent.click(screen.getByRole('button', { name: copy.common.delete }));
+    await screen.findByText(copy.run.presetDeleted(preset.name));
+    expect(api.deletePreset).toHaveBeenCalledWith(preset.id);
+    expect((screen.getByRole('combobox', { name: copy.run.preset }) as HTMLSelectElement).value).toBe('linuxdo-light');
   });
 });
 

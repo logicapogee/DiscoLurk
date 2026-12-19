@@ -227,7 +227,9 @@ describe('server API', () => {
     const again = createApp({ ...appDepsOf(h) });
     await again.start();
     expect(again.services.presets.get('p1')?.interaction.reply.enabled).toBe(true);
+    await h.app.services.settings.update({ currentPresetId: 'p1' });
     expect((await call('DELETE', '/presets/p1')).status).toBe(204);
+    expect((await call<Settings>('GET', '/settings')).body.currentPresetId).toBeNull();
     expect((await call('DELETE', '/presets/p1')).status).toBe(404);
   });
 

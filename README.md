@@ -3,7 +3,7 @@
 Discourse 论坛自动浏览工具。用本机的 Chrome（或 Edge）和单独的浏览器 Profile 打开板块、点开话题、逐楼阅读，结束后读站点的进度页核对结果。
 
 - 支持站点：LINUX DO、卡粉论坛
-- 桌面应用（Windows / macOS / Linux）、命令行 `lurk`、Docker 镜像
+- 桌面应用（Windows / macOS Apple 芯片 / Linux）、命令行 `lurk`、Docker 镜像
 - 点赞、回复默认关闭
 - 不保存密码，不自带浏览器，不绕过验证码
 
@@ -15,9 +15,8 @@ Discourse 论坛自动浏览工具。用本机的 Chrome（或 Edge）和单独�
 |---|---|
 | Windows x64 | `DiscoLurk_*_x64-setup.exe`，或便携版 `DiscoLurk-windows-x64-portable.zip` |
 | macOS Apple 芯片 | `DiscoLurk_*_aarch64.dmg` |
-| macOS Intel | `DiscoLurk_*_x64.dmg` |
 | Linux x64 | `*.deb` 或 `*.AppImage`（需要 webkit2gtk-4.1） |
-| 命令行 | `lurk-windows-x64.exe`、`lurk-macos-arm64`、`lurk-macos-x64`、`lurk-linux-x64` |
+| 命令行 | `lurk-windows-x64.exe`、`lurk-macos-arm64`、`lurk-linux-x64` |
 
 安装包没有代码签名，首次打开需要放行：
 

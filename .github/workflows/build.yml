@@ -37,12 +37,6 @@ jobs:
             triple: aarch64-apple-darwin
             bundles: app,dmg
             updater: false
-          # GitHub's last Intel macOS image; macos-13 has been retired.
-          - name: macos-x64
-            os: macos-15-intel
-            triple: x86_64-apple-darwin
-            bundles: app,dmg
-            updater: false
           # The oldest supported base: bundles built here run on newer glibc, not the reverse.
           - name: linux-x64
             os: ubuntu-22.04
@@ -162,17 +156,19 @@ jobs:
           generate_release_notes: true
           files: artifacts/**/*
           body: |
+            [查看更新日志](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md)
+
             ## 安装前须知
 
             安装包均**未做代码签名**，首次运行需要手动放行。
 
-            **macOS**（未签名、未公证）：把 DiscoLurk 拖进「应用程序」后，在终端执行
+            **macOS**（仅限 Apple 芯片，未签名、未公证）：把 DiscoLurk 拖进「应用程序」后，在终端执行
 
             ```sh
             xattr -cr /Applications/DiscoLurk.app
             ```
 
-            或在「系统设置 → 隐私与安全性」里点「仍要打开」。单文件 CLI 先执行 `xattr -c ./lurk-macos-*` 再运行。macOS 版不自动更新，有新版本时应用会提示并打开本页面。
+            或在「系统设置 → 隐私与安全性」里点「仍要打开」。单文件 CLI 先执行 `xattr -c ./lurk-macos-arm64` 再运行。macOS 版不自动更新，有新版本时应用会提示并打开本页面。
 
             **Windows**：SmartScreen 提示「Windows 已保护你的电脑」时，点「更多信息 → 仍要运行」。安装器缺少 WebView2 时会自动下载。
 

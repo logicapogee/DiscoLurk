@@ -13,7 +13,6 @@ const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 
 const PKG_TARGETS: Record<string, string> = {
   'aarch64-apple-darwin': 'node24-macos-arm64',
-  'x86_64-apple-darwin': 'node24-macos-x64',
   'x86_64-pc-windows-msvc': 'node24-win-x64',
   'x86_64-unknown-linux-gnu': 'node24-linux-x64',
 };

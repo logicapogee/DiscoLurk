@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Api, ApiError } from './api';
+import brandIcon from './brand.png';
 import { Notice } from './components/fields';
 import { copy } from './copy';
 import { AboutPage } from './pages/about';
@@ -63,18 +64,6 @@ function TokenForm(props: { error?: string | undefined; onSubmit(token: string):
   );
 }
 
-/** The app icon's bubble and eye, drawn small enough to sit beside the name. */
-function BrandMark() {
-  return (
-    <svg class="brand-mark" viewBox="0 0 26 26" aria-hidden="true">
-      <path fill="#2cc7ea" d="M13 2.5c5.8 0 10.2 4.1 10.2 9.4S18.8 21.3 13 21.3c-1.4 0-2.8-.3-4-.8L3.8 22.3l1.5-4.2C3.8 16.4 2.8 14.3 2.8 11.9 2.8 6.6 7.2 2.5 13 2.5Z" />
-      <path fill="#0f1428" d="M6.6 11.9C8.6 8.6 10.7 7.4 13 7.4s4.4 1.2 6.4 4.5c-2 3.3-4.1 4.5-6.4 4.5s-4.4-1.2-6.4-4.5Z" />
-      <circle cx="13" cy="11.9" r="3.3" fill="#3ee08f" />
-      <circle cx="13" cy="11.9" r="1.4" fill="#0f1428" />
-    </svg>
-  );
-}
-
 const ICONS: Record<Page | 'logout', string> = {
   dashboard: 'M3 3h6v8H3zM11 3h6v4h-6zM11 9h6v8h-6zM3 13h6v4H3z',
   run: 'M6 4.5v11l9-5.5z',
@@ -103,7 +92,7 @@ function Shell(props: { conn: SidecarConnection | null; notice?: string | undefi
     <div class="shell">
       <nav class="sidebar" aria-label="主导航">
         <div class="brand">
-          <BrandMark />
+          <img class="brand-mark" src={brandIcon} alt="" />
           {copy.app.name}
         </div>
         {PAGES.map((p) => (

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="64" viewBox="0 0 128 64">
+  <!-- Export each 64px state with rsvg-convert -i idle or -i running. -->
+  <defs>
+    <g id="reader" stroke="#172541" stroke-width="3" stroke-linejoin="round">
+      <path fill="#fff" d="M6 39C6 32 11 29 12 22C14 9 21 4 32 4S50 9 52 22C53 29 58 32 58 39L50 51H14Z"/>
+      <path d="M9 32Q20 32 32 38Q44 32 55 32V53L32 60L9 53Z" stroke="#fff" stroke-width="3"/>
+      <g fill="#fff" stroke-width="2">
+        <circle cx="9" cy="44" r="6"/>
+        <circle cx="55" cy="44" r="6"/>
+      </g>
+    </g>
+  </defs>
+  <g id="idle">
+    <rect width="64" height="64" fill="none"/>
+    <use xlink:href="#reader" fill="#556178"/>
+    <path d="M20 25H26M38 25H44" stroke="#172541" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g id="running" transform="translate(64)">
+    <rect width="64" height="64" fill="none"/>
+    <use xlink:href="#reader" fill="#132d52"/>
+    <path d="M23 20V26M41 20V26" stroke="#172541" stroke-width="6" stroke-linecap="round"/>
+    <path fill="#ff902d" d="M37 37L44 35V47L40 45L37 48Z"/>
+    <circle cx="52" cy="51" r="10" fill="#32e798" stroke="#172541" stroke-width="3"/>
+  </g>
+</svg>

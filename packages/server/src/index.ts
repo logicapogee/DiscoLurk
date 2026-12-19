@@ -5,6 +5,7 @@ export * from './store';
 export * from './runs';
 export * from './logins';
 export * from './schedules';
+export * from './notifications';
 export * from './app';
 export * from './schemas';
 export * from './hub';

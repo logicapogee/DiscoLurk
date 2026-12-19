@@ -10,10 +10,10 @@ import { runSidecar } from './sidecar';
 import { CAPTURE_STEPS, captureFixtures, expandSteps } from './capture';
 import { browserSelftest } from './selftest';
 import { installStopHandlers } from './signals';
-import { EnvError, envWarnings, proxyFromEnv, runArgvWithEnv } from './env';
+import { EnvError, envWarnings, notifyChannelsFromEnv, proxyFromEnv, runArgvWithEnv } from './env';
 import { schedule, SCHEDULE_USAGE } from './schedule';
 import { sites, SITES_USAGE } from './sites-command';
-import { PresetStore, planFor } from '@disco-lurk/server';
+import { formatRunResultMessage, NotificationChannelStore, NotificationDispatcher, PresetStore, planFor, type NotificationChannel } from '@disco-lurk/server';
 import { serve } from './serve';
 import { BUILTIN_SITES, findSite } from './sites';
 import {
@@ -186,9 +186,29 @@ async function login(argv: string[]): Promise<number> {
   return code;
 }
 
+async function dispatchCliNotification(
+  label: string,
+  profileId: string,
+  result: Awaited<ReturnType<DiscoLurkCoordinator['run']>>,
+  envChannels: readonly NotificationChannel[],
+): Promise<void> {
+  const msg = formatRunResultMessage(label, profileId, result);
+  if (!msg) return;
+  const store = new NotificationChannelStore(join(appDataDir(), 'notifications.json'));
+  await store.load().catch((err: unknown) => console.error(`warning: loading notifications.json failed: ${String(err)}`));
+  const dispatcher = new NotificationDispatcher({
+    store,
+    envChannels,
+    log: (m) => console.error(m),
+  });
+  dispatcher.dispatch(msg.event, msg.title, msg.body);
+  await dispatcher.settle();
+}
+
 async function run(argv: string[]): Promise<number> {
   const args = parseRunArgs(argv);
   for (const line of [...envWarnings(process.env), ...args.usageWarnings]) console.error(`warning: ${line}`);
+  const envChannels = notifyChannelsFromEnv(process.env);
   const { signal, exitSignal } = installStopHandlers(() => console.error('Stopping… (Ctrl+C again skips the final progress read)'));
   const credentials = credentialsFromEnv(args.site);
   const proxy = proxyFromEnv(process.env);
@@ -205,6 +225,7 @@ async function run(argv: string[]): Promise<number> {
   );
   const result = await coordinator.run(plan, signal, reporter.event);
   reporter.result(result);
+  await dispatchCliNotification(args.site.displayName, plan.profileId, result, envChannels);
   return exitCodeFor(result);
 }
 
@@ -212,6 +233,7 @@ async function run(argv: string[]): Promise<number> {
 async function runPreset(argv: string[]): Promise<number> {
   const args = parsePresetRunArgs(argv);
   for (const line of envWarnings(process.env)) console.error(`warning: ${line}`);
+  const envChannels = notifyChannelsFromEnv(process.env);
   const presets = new PresetStore(join(appDataDir(), 'presets.json'));
   await presets.load();
   const preset = presets.get(args.presetId);
@@ -235,6 +257,7 @@ async function runPreset(argv: string[]): Promise<number> {
   reporter.plan(plan, `${site.displayName} · preset ${preset.name} · Profile ${plan.profileId} · ${plan.browserMode} ${args.channel} · ${plan.preset.browseMode} · ${JSON.stringify(plan.preset.runMode)}`);
   const result = await new DiscoLurkCoordinator(env).run(plan, signal, reporter.event);
   reporter.result(result);
+  await dispatchCliNotification(preset.name, plan.profileId, result, envChannels);
   return exitCodeFor(result);
 }
 

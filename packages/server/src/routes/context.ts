@@ -2,6 +2,7 @@ import type { Clock, ProfileHealth, ProfileId } from '@disco-lurk/core';
 import type { ActiveRun, LoggedEvent } from '../contract';
 import type { EventHub } from '../hub';
 import type { LoginManager } from '../logins';
+import type { NotificationChannelStore, NotificationDispatcher } from '../notifications';
 import type { ProfileGate, RunManager, SiteCatalog } from '../runs';
 import type { ScheduleService } from '../schedules';
 import type { Reply } from '../server';
@@ -23,6 +24,8 @@ export interface AppContext {
   runs: RunManager;
   logins: LoginManager;
   schedules: ScheduleService;
+  notificationStore: NotificationChannelStore;
+  notifications: NotificationDispatcher;
   /** The Profile `:site/:name` names; 404 when it does not exist. */
   withProfile(params: Record<string, string>): Promise<ProfileId>;
   requireProfile(id: ProfileId): Promise<void>;

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'preact/hooks';
 import type { DoctorReport } from '../api';
 import { LIMITS } from '@disco-lurk/core';
 import { Field, Notice, NumberInput, Select, Toggle } from '../components/fields';
+import { NotificationsPanel } from '../components/notifications-panel';
 import { ExtraWaitField, SampleField } from '../components/preset-fields';
 import { attempt, copy, errorText, type Message } from '../copy';
 import { download } from '../components/log';
@@ -112,6 +113,7 @@ export function SettingsPage(props: { onTokenRotated(token: string): void }) {
           <Select label={copy.settings.language} value="zh-CN" disabled options={[{ value: 'zh-CN', label: copy.settings.languageZh }]} onChange={() => {}} />
         </Field>
       </section>
+      <NotificationsPanel />
       <SitesPanel />
       <section class="panel">
         <div class="panel-head">

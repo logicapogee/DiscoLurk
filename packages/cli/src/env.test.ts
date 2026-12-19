@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { checkCredentialsEnv, ENV_SCHEDULE_ID, EnvError, envWarnings, proxyFromEnv, runArgvWithEnv, serveEnv } from './env';
+import { checkCredentialsEnv, ENV_SCHEDULE_ID, EnvError, envWarnings, notifyChannelsFromEnv, proxyFromEnv, runArgvWithEnv, serveEnv } from './env';
 import { envSchedule } from './schedule';
 import { parseRunArgs } from './run';
 import { findSite } from './sites';
@@ -235,4 +235,51 @@ describe('the lurk binary with LURK_* set', () => {
     p.child.kill('SIGTERM');
     expect(await p.exited).toBe(0);
   }, 30_000);
+});
+
+describe('notifyChannelsFromEnv reads LURK_NOTIFY_* channels', () => {
+  it('supports Bark and Telegram shorthands, generic JSON config and multi-channel array', () => {
+    const channels = notifyChannelsFromEnv({
+      LURK_PROXY: 'http://127.0.0.1:7890',
+      LURK_NOTIFY_EVENTS: 'success,error',
+      LURK_NOTIFY_BARK_KEY: 'bark-device-key',
+      LURK_NOTIFY_BARK_SERVER: 'https://bark.example.com',
+      LURK_NOTIFY_BARK_GROUP: 'Lurk',
+      LURK_NOTIFY_TELEGRAM_TOKEN: '123:tg-token',
+      LURK_NOTIFY_TELEGRAM_CHAT_ID: '-100999',
+      LURK_NOTIFY_TYPE: 'PushPlus',
+      LURK_NOTIFY_CONFIG: '{"PUSH_PLUS_TOKEN":"pp-tok"}',
+      LURK_NOTIFY_CHANNELS: JSON.stringify([
+        { id: 'env-discord', name: 'Discord 告警', type: 'Discord', triggers: { success: false, error: true }, config: { DISCORD_WEBHOOK: 'https://discord.com/api/webhooks/1/a' } },
+      ]),
+    });
+    expect(channels).toHaveLength(4);
+    expect(channels[0]).toMatchObject({
+      id: 'env-bark',
+      type: 'Bark',
+      triggers: { success: true, error: true, needsLogin: false, skipped: false },
+      config: { BARK_KEY: 'bark-device-key', BARK_SERVER: 'https://bark.example.com' },
+      option: { group: 'Lurk' },
+    });
+    expect(channels[1]).toMatchObject({
+      id: 'env-telegram',
+      type: 'Telegram',
+      config: { TELEGRAM_BOT_TOKEN: '123:tg-token', TELEGRAM_CHAT_ID: -100999, PROXY_URL: 'http://127.0.0.1:7890' },
+    });
+    expect(channels[2]).toMatchObject({ id: 'env-notify', type: 'PushPlus', config: { PUSH_PLUS_TOKEN: 'pp-tok' } });
+    expect(channels[3]).toMatchObject({
+      id: 'env-discord',
+      name: 'Discord 告警',
+      type: 'Discord',
+      triggers: { success: false, error: true, needsLogin: false, skipped: false },
+    });
+  });
+
+  it('rejects malformed or incomplete LURK_NOTIFY_* settings with EnvError', () => {
+    expect(() => notifyChannelsFromEnv({ LURK_NOTIFY_EVENTS: 'bogus' })).toThrow(EnvError);
+    expect(() => notifyChannelsFromEnv({ LURK_NOTIFY_TELEGRAM_TOKEN: '123:abc' })).toThrow(EnvError);
+    expect(() => notifyChannelsFromEnv({ LURK_NOTIFY_TYPE: 'Bark', LURK_NOTIFY_CONFIG: 'not-json' })).toThrow(EnvError);
+    expect(() => notifyChannelsFromEnv({ LURK_NOTIFY_CHANNELS: '{}' })).toThrow(EnvError);
+    expect(() => notifyChannelsFromEnv({ LURK_NOTIFY_CHANNELS: '[{"type":"Unknown","config":{}}]' })).toThrow(EnvError);
+  });
 });

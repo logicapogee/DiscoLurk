@@ -1,6 +1,17 @@
 import { readFileSync } from 'node:fs';
+import { ID } from '@disco-lurk/config';
 import type { Site } from '@disco-lurk/core';
-import { hasUserinfo, isLoopback, MIN_TOKEN_BYTES, TOKEN_REQUIREMENT, tokenStrongEnough } from '@disco-lurk/server';
+import {
+  DEFAULT_TRIGGERS,
+  hasUserinfo,
+  isLoopback,
+  MIN_TOKEN_BYTES,
+  normalizeChannelPayload,
+  TOKEN_REQUIREMENT,
+  tokenStrongEnough,
+  type NotificationChannel,
+  type NotificationTriggers,
+} from '@disco-lurk/server';
 import { parseCount, parsePercent, parseRunMode, UsageError } from './run';
 import { BUILTIN_SITES, findSite } from './sites';
 
@@ -206,4 +217,173 @@ export function envScheduleArgv(env: Env, defaultTimezone: string): string[] | n
   if (likeRate !== undefined) argv.push('--like-rate', String(likeRate));
   if (bool(env, 'LURK_UNREAD_ONLY')) argv.push('--unread-only');
   return argv;
+}
+
+function parseNotifyEvents(raw: string | undefined): NotificationTriggers {
+  if (raw === undefined) return { ...DEFAULT_TRIGGERS };
+  const tokens = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (tokens.includes('all')) return { success: true, error: true, needsLogin: true, skipped: true };
+  const triggers: NotificationTriggers = { success: false, error: false, needsLogin: false, skipped: false };
+  for (const t of tokens) {
+    if (t === 'success') triggers.success = true;
+    else if (t === 'error' || t === 'fail' || t === 'failed') triggers.error = true;
+    else if (t === 'needslogin' || t === 'needs-login' || t === 'needs_login') triggers.needsLogin = true;
+    else if (t === 'skipped' || t === 'skip') triggers.skipped = true;
+    else throw new EnvError(`LURK_NOTIFY_EVENTS contains unknown event "${t}"; expected success, error, needsLogin, skipped or all`);
+  }
+  return triggers;
+}
+
+function parseJsonEnv(env: Env, name: string): unknown {
+  const raw = read(env, name);
+  if (raw === undefined) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    throw new EnvError(`${name} must be valid JSON: ${(err as Error).message}`);
+  }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+interface EnvChannelInput {
+  id: string;
+  name: string;
+  type: string;
+  config: Record<string, unknown>;
+  option?: Record<string, unknown>;
+  triggers: NotificationTriggers;
+  enabled?: boolean;
+  sourceVar: string;
+}
+
+function buildEnvChannel(input: EnvChannelInput): NotificationChannel {
+  try {
+    const normalized = normalizeChannelPayload(input.type, input.config, input.option);
+    return {
+      id: input.id,
+      name: input.name,
+      type: input.type,
+      enabled: input.enabled ?? true,
+      triggers: input.triggers,
+      config: normalized.config,
+      ...(normalized.option ? { option: normalized.option } : {}),
+    };
+  } catch (err) {
+    throw new EnvError(`${input.sourceVar}: ${(err as Error).message}`);
+  }
+}
+
+/**
+ * Parses `LURK_NOTIFY_*` channels (Bark/Telegram shorthands, single-channel JSON, and
+ * `LURK_NOTIFY_CHANNELS`). Forms are additive and share `LURK_NOTIFY_EVENTS` defaults; Telegram falls back to `LURK_PROXY`.
+ */
+export function notifyChannelsFromEnv(env: Env): NotificationChannel[] {
+  const channels: NotificationChannel[] = [];
+  const defaultTriggers = parseNotifyEvents(read(env, 'LURK_NOTIFY_EVENTS'));
+
+  const barkKey = read(env, 'LURK_NOTIFY_BARK_KEY');
+  if (barkKey) {
+    const config: Record<string, unknown> = { BARK_KEY: barkKey };
+    const server = read(env, 'LURK_NOTIFY_BARK_SERVER');
+    if (server) config.BARK_SERVER = server;
+    const auth = read(env, 'LURK_NOTIFY_BARK_AUTHORIZATION');
+    if (auth) config.BARK_AUTHORIZATION = auth;
+    const group = read(env, 'LURK_NOTIFY_BARK_GROUP');
+    channels.push(
+      buildEnvChannel({
+        id: 'env-bark',
+        name: read(env, 'LURK_NOTIFY_BARK_NAME') ?? '环境变量 (Bark)',
+        type: 'Bark',
+        config,
+        ...(group ? { option: { group } } : {}),
+        triggers: defaultTriggers,
+        sourceVar: 'LURK_NOTIFY_BARK_KEY',
+      }),
+    );
+  }
+
+  const tgToken = read(env, 'LURK_NOTIFY_TELEGRAM_TOKEN');
+  const tgChat = read(env, 'LURK_NOTIFY_TELEGRAM_CHAT_ID');
+  if (tgToken !== undefined || tgChat !== undefined) {
+    if (!tgToken || !tgChat) {
+      throw new EnvError('LURK_NOTIFY_TELEGRAM_TOKEN and LURK_NOTIFY_TELEGRAM_CHAT_ID must be set together');
+    }
+    const config: Record<string, unknown> = { TELEGRAM_BOT_TOKEN: tgToken, TELEGRAM_CHAT_ID: tgChat };
+    const tgProxy = read(env, 'LURK_NOTIFY_TELEGRAM_PROXY') ?? proxyFromEnv(env);
+    if (tgProxy) config.PROXY_URL = tgProxy;
+    channels.push(
+      buildEnvChannel({
+        id: 'env-telegram',
+        name: read(env, 'LURK_NOTIFY_TELEGRAM_NAME') ?? '环境变量 (Telegram)',
+        type: 'Telegram',
+        config,
+        triggers: defaultTriggers,
+        sourceVar: 'LURK_NOTIFY_TELEGRAM_*',
+      }),
+    );
+  }
+
+  const singleType = read(env, 'LURK_NOTIFY_TYPE');
+  const singleConfig = parseJsonEnv(env, 'LURK_NOTIFY_CONFIG');
+  const singleOption = parseJsonEnv(env, 'LURK_NOTIFY_OPTION');
+  if (singleType !== undefined || singleConfig !== undefined) {
+    if (!singleType) throw new EnvError('LURK_NOTIFY_CONFIG requires LURK_NOTIFY_TYPE');
+    if (!isPlainObject(singleConfig)) throw new EnvError('LURK_NOTIFY_CONFIG must be a JSON object');
+    if (singleOption !== undefined && !isPlainObject(singleOption)) throw new EnvError('LURK_NOTIFY_OPTION must be a JSON object');
+    channels.push(
+      buildEnvChannel({
+        id: 'env-notify',
+        name: read(env, 'LURK_NOTIFY_NAME') ?? `环境变量 (${singleType})`,
+        type: singleType,
+        config: singleConfig,
+        ...(singleOption ? { option: singleOption } : {}),
+        triggers: defaultTriggers,
+        sourceVar: 'LURK_NOTIFY_TYPE',
+      }),
+    );
+  }
+
+  const list = parseJsonEnv(env, 'LURK_NOTIFY_CHANNELS');
+  if (list !== undefined) {
+    if (!Array.isArray(list)) throw new EnvError('LURK_NOTIFY_CHANNELS must be a JSON array');
+    list.forEach((raw, idx) => {
+      if (!isPlainObject(raw)) throw new EnvError(`LURK_NOTIFY_CHANNELS[${idx}] must be an object`);
+      const type = typeof raw.type === 'string' ? raw.type.trim() : '';
+      if (!type) throw new EnvError(`LURK_NOTIFY_CHANNELS[${idx}] must have a string "type"`);
+      if (!isPlainObject(raw.config)) throw new EnvError(`LURK_NOTIFY_CHANNELS[${idx}] must have an object "config"`);
+      if (raw.option !== undefined && !isPlainObject(raw.option)) throw new EnvError(`LURK_NOTIFY_CHANNELS[${idx}].option must be an object`);
+      const id = typeof raw.id === 'string' && ID.test(raw.id) ? raw.id : `env-${idx + 1}`;
+      const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : `环境变量 #${idx + 1} (${type})`;
+      const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : true;
+      const rawTriggers = isPlainObject(raw.triggers) ? raw.triggers : undefined;
+      const triggers: NotificationTriggers = rawTriggers
+        ? {
+            success: typeof rawTriggers.success === 'boolean' ? rawTriggers.success : defaultTriggers.success,
+            error: typeof rawTriggers.error === 'boolean' ? rawTriggers.error : defaultTriggers.error,
+            needsLogin: typeof rawTriggers.needsLogin === 'boolean' ? rawTriggers.needsLogin : defaultTriggers.needsLogin,
+            skipped: typeof rawTriggers.skipped === 'boolean' ? rawTriggers.skipped : defaultTriggers.skipped,
+          }
+        : { ...defaultTriggers };
+      channels.push(
+        buildEnvChannel({
+          id,
+          name,
+          type,
+          config: raw.config,
+          ...(raw.option ? { option: raw.option } : {}),
+          triggers,
+          enabled,
+          sourceVar: `LURK_NOTIFY_CHANNELS[${idx}]`,
+        }),
+      );
+    });
+  }
+
+  return channels;
 }

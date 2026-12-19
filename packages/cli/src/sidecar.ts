@@ -7,9 +7,10 @@ import type { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 import { FileCategoryStore, FileLedgerStore, type ScheduleBook } from '@disco-lurk/config';
 import { DiscoLurkCoordinator, RunError, systemClock, systemDeps, type CoordinatorEnv, type Site } from '@disco-lurk/core';
-import { createApp, splitProfileId, startServer, type AppDeps, type LatestRelease, type LurkApp, type LurkServer, type ServerFrame, type ShellChannel } from '@disco-lurk/server';
+import { createApp, splitProfileId, startServer, type AppDeps, type LatestRelease, type LurkApp, type LurkServer, type NotificationChannel, type ServerFrame, type ShellChannel } from '@disco-lurk/server';
 import { LOCK_FILE, openDiscourseForum, profileLockLive, readLock, type Credentials } from '@disco-lurk/site-discourse';
 import { runDoctor } from './doctor';
+import { notifyChannelsFromEnv } from './env';
 import { exitOnCrash, SidecarLifecycle } from './lifecycle';
 import { DailyLog } from './log-file';
 import { appDataDir, ledgerFile } from './paths';
@@ -38,6 +39,8 @@ interface SidecarAppOptions {
   proxy?: string;
   /** `lurk serve`'s LURK_* schedule, planned beside the ones in `schedules.json`. */
   extraSchedules?(): Promise<ScheduleBook>;
+  /** Notification channels defined via LURK_NOTIFY_* environment variables. */
+  envNotifications?: readonly NotificationChannel[];
   log(message: string): void;
   /** Filled in once the server listens, so doctor reports the live port. */
   listeningPort(): number | undefined;
@@ -179,6 +182,7 @@ function createSidecarApp(opts: SidecarAppOptions): SidecarApp {
     log: opts.log,
     ...(opts.shell ? { shell: opts.shell } : {}),
     ...(opts.extraSchedules ? { extraSchedules: opts.extraSchedules } : {}),
+    ...(opts.envNotifications ? { envNotifications: opts.envNotifications } : {}),
   };
   app = createApp(appDeps);
   return { app, exit };
@@ -281,6 +285,7 @@ export interface BootOptions {
   credentials?: (site: Site) => Credentials | undefined;
   proxy?: string;
   extraSchedules?(): Promise<ScheduleBook>;
+  envNotifications?: readonly NotificationChannel[];
   /** Reverse proxies whose X-Forwarded-For names the client that auth failures are counted against. */
   trustedProxies?: readonly string[];
   /** Every frame the server pushes to its clients; `lurk serve` logs runs from them. */
@@ -308,6 +313,7 @@ export async function bootServer(opts: BootOptions): Promise<LurkServer> {
     ...(opts.shell ? { shell: opts.shell } : {}),
     ...(opts.credentials ? { credentials: opts.credentials } : {}),
     ...(opts.extraSchedules ? { extraSchedules: opts.extraSchedules } : {}),
+    ...(opts.envNotifications ? { envNotifications: opts.envNotifications } : {}),
     ...(opts.proxy ? { proxy: opts.proxy } : {}),
   });
   if (opts.onFrame) app.hub.subscribe(opts.onFrame);
@@ -365,6 +371,7 @@ export async function runSidecar(argv: string[], version: string): Promise<numbe
   // process is up and working towards ready.
   stdoutLine({ event: 'starting' });
   log(`sidecar ${version} starting, pid ${process.pid}`);
+  const envNotifications = notifyChannelsFromEnv(process.env);
   const server = await bootServer({
     version,
     host: '127.0.0.1',
@@ -375,6 +382,7 @@ export async function runSidecar(argv: string[], version: string): Promise<numbe
     lifecycle,
     shell: stdoutShell(),
     shellCommands: { input: process.stdin, write: stdoutLine },
+    ...(envNotifications.length ? { envNotifications } : {}),
     log,
   });
   stdoutLine({ event: 'ready', port: server.port, token, version, aliveIntervalMs: ALIVE_INTERVAL_MS });

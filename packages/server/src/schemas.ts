@@ -86,6 +86,43 @@ export const refreshCategoriesSchema = z.object({ profileId: z.string().min(1) }
 export const startRunSchema = z.object({ presetId: z.string().min(1) }).strict();
 export const exportLogSchema = z.object({ types: z.array(z.string()).optional() }).strict().optional();
 
+export const notificationTriggersSchema = z
+  .object({
+    success: z.boolean(),
+    error: z.boolean(),
+    needsLogin: z.boolean(),
+    skipped: z.boolean(),
+  })
+  .strict();
+
+export const notificationChannelSaveSchema = z
+  .object({
+    id: name,
+    name: label,
+    type: z.string().min(1),
+    enabled: z.boolean(),
+    triggers: notificationTriggersSchema,
+    config: z.record(z.string(), z.unknown()),
+    option: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
+export const notificationTestSchema = z
+  .object({
+    id: z.string().min(1).optional(),
+    draft: z
+      .object({
+        name: z.string().max(LIMITS.nameLength).optional(),
+        type: z.string().min(1),
+        config: z.record(z.string(), z.unknown()),
+        option: z.record(z.string(), z.unknown()).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine((v) => Boolean(v.id) !== Boolean(v.draft), { message: 'provide either id or draft' });
+
 /** Rejects with 422 and the first issues, so the UI can show what to fix. */
 export function parseBody<S extends z.ZodType>(schema: S, body: unknown): z.output<S> {
   const parsed = schema.safeParse(body);

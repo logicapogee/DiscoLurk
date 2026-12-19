@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { FileCategoryStore, type ScheduleBook } from '@disco-lurk/config';
 import { TAURI_ORIGINS, type ServerFrame } from '@disco-lurk/server';
-import { envWarnings, proxyFromEnv, serveEnv, siteFromEnv } from './env';
+import { envWarnings, notifyChannelsFromEnv, proxyFromEnv, serveEnv, siteFromEnv } from './env';
 import { exitOnCrash, SidecarLifecycle } from './lifecycle';
 import { appDataDir } from './paths';
 import { credentialsFromEnv, EXIT, parseOrUsageError, siteCategories, UsageError } from './run';
@@ -115,6 +115,7 @@ export async function serve(argv: string[], version: string): Promise<number> {
   const { token, minted } = serveToken(args.host, process.env);
   const proxy = proxyFromEnv(process.env);
   const extraSchedules = envSchedules(process.env, args.dataDir);
+  const envNotifications = notifyChannelsFromEnv(process.env);
   const log = (m: string) => console.error(`[${new Date().toISOString()}] ${m}`);
   for (const w of envWarnings(process.env)) log(`warning: ${w}`);
   const lifecycle = new SidecarLifecycle(log);
@@ -138,6 +139,7 @@ export async function serve(argv: string[], version: string): Promise<number> {
     },
     log,
     ...(extraSchedules ? { extraSchedules } : {}),
+    ...(envNotifications.length ? { envNotifications } : {}),
     ...(args.uiDir ? { staticDir: args.uiDir } : {}),
   });
   const shown = args.host.includes(':') ? `[${args.host}]` : args.host;
@@ -145,6 +147,7 @@ export async function serve(argv: string[], version: string): Promise<number> {
   log(args.uiDir ? `UI: ${args.uiDir}` : 'UI: not bundled; API only (pass --ui <dir>)');
   log(`Data: ${args.dataDir}`);
   if (extraSchedules) log('LURK_* schedule: planned as schedule "env" beside the ones in schedules.json');
+  if (envNotifications.length) log(`LURK_NOTIFY_* channels: ${envNotifications.map((c) => `${c.name} (${c.type})`).join(', ')}`);
   if (minted) log(`Token (this run only; set LURK_TOKEN to keep one): ${token}`);
   process.once('SIGTERM', () => void lifecycle.shutdown('SIGTERM'));
   process.once('SIGINT', () => void lifecycle.shutdown('SIGINT'));

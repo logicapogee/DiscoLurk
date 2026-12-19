@@ -2,11 +2,13 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { systemSleeper, type CategoryStore, type Clock, type InterruptibleSleeper, type ProfileHealth, type ProfileId, type RunCoordinator, type RunEvent, type Site, type StopRequest } from '@disco-lurk/core';
 import type { ScheduleBook } from '@disco-lurk/config';
-import type { ServerInfo, Settings, UpdateInfo } from './contract';
+import type { NotificationChannel, ServerInfo, Settings, UpdateInfo } from './contract';
 import { EventHub, HttpError } from './hub';
 import { LoginManager } from './logins';
+import { NotificationChannelStore, NotificationDispatcher, type NotificationSender } from './notifications';
 import { ok, type AppContext } from './routes/context';
 import { diagnosticRoutes } from './routes/diagnostics';
+import { notificationRoutes } from './routes/notifications';
 import { profileRoutes } from './routes/profiles';
 import { runRoutes } from './routes/runs';
 import { scheduleRoutes } from './routes/schedules';
@@ -35,7 +37,7 @@ export interface AppDeps {
   clock: Clock;
   /** Paces the schedule loop; the system sleeper unless a test drives time. */
   sleeper?: InterruptibleSleeper;
-  /** `<appData>/disco-lurk`: presets, settings, Profile metadata, run history and schedules live here. */
+  /** `<appData>/disco-lurk`: presets, settings, notifications, Profile metadata, run history and schedules live here. */
   dataDir: string;
   profilesDir: string;
   coordinator: RunCoordinator;
@@ -57,6 +59,10 @@ export interface AppDeps {
   /** Schedules from outside `schedules.json`, such as `lurk serve`'s LURK_* schedule. */
   extraSchedules?(): Promise<ScheduleBook>;
   scheduleIntervalMs?: number;
+  /** Notification channels defined via LURK_NOTIFY_* environment variables. */
+  envNotifications?: readonly NotificationChannel[];
+  /** Injectable push sender for tests. */
+  notificationSender?: NotificationSender;
   /** Whether the process that marked a run open still lives; tests stand in a dead one. */
   processAlive?(pid: number): boolean;
 }
@@ -68,10 +74,19 @@ export interface LurkApp {
   start(): Promise<void>;
   /** Rotation needs the server, which is created from these routes. */
   bindTokenRotation(rotate: (token: string) => void): void;
-  /** Stops every run as an app exit, closes sign-in windows and waits for records to be written. */
+  /** Stops every run as an app exit, closes sign-in windows, flushes records and settles in-flight notifications. */
   close(reason?: StopRequest): Promise<void>;
   /** Exposed for tests. */
-  services: { runs: RunManager; logins: LoginManager; schedules: ScheduleService; presets: PresetStore; settings: SettingsStore; profiles: ProfileRegistry; catalog: SiteCatalog };
+  services: {
+    runs: RunManager;
+    logins: LoginManager;
+    schedules: ScheduleService;
+    presets: PresetStore;
+    settings: SettingsStore;
+    profiles: ProfileRegistry;
+    catalog: SiteCatalog;
+    notifications: NotificationDispatcher;
+  };
 }
 
 /** `1.2.3` style versions, a leading `v` allowed; anything unparsable never counts as newer. */
@@ -103,7 +118,17 @@ export function createApp(deps: AppDeps): LurkApp {
     () => catalog.sites.map((s) => s.id),
     deps.lockHolder,
   );
+  const notificationStore = new NotificationChannelStore(join(deps.dataDir, 'notifications.json'));
+  const notifications = new NotificationDispatcher({
+    store: notificationStore,
+    ...(deps.envNotifications ? { envChannels: deps.envNotifications } : {}),
+    ...(deps.notificationSender ? { sender: deps.notificationSender } : {}),
+    log,
+  });
   const notify: Notify = (kind, title, body) => {
+    if (kind === 'run-skipped') {
+      notifications.dispatch('skipped', `DiscoLurk ${title}`, body);
+    }
     const s = settings.get();
     if (!s.notifications || (kind === 'run-started' && !s.notifyOnStart)) return;
     deps.shell?.notify(title, body);
@@ -117,6 +142,7 @@ export function createApp(deps: AppDeps): LurkApp {
     clock: deps.clock,
     newSeed: deps.newSeed ?? (() => randomInt(0, 2 ** 31)),
     notify,
+    push: (event, title, body) => notifications.dispatch(event, title, body),
     onActiveChange: (n) => deps.shell?.activeRuns(n),
     // A run that passed its sign-in check vouches for the Profile as a health check would.
     onSignedIn: async (profileId, username, checkedAt) => {
@@ -180,6 +206,8 @@ export function createApp(deps: AppDeps): LurkApp {
     runs,
     logins,
     schedules,
+    notificationStore,
+    notifications,
     async withProfile(params) {
       const id = `${params.site}/${params.name}`;
       splitProfileId(id);
@@ -238,6 +266,7 @@ export function createApp(deps: AppDeps): LurkApp {
       handle: async () => ok({ version: deps.version, headlessOnly: deps.headlessOnly === true, platform: process.platform } satisfies ServerInfo),
     },
     ...diagnosticRoutes(ctx, deps.doctor),
+    ...notificationRoutes(ctx),
     ...profileRoutes(ctx),
     ...runRoutes(ctx),
     ...scheduleRoutes(ctx),
@@ -283,9 +312,9 @@ export function createApp(deps: AppDeps): LurkApp {
   return {
     routes,
     hub,
-    services: { runs, logins, schedules, presets, settings, profiles, catalog },
+    services: { runs, logins, schedules, presets, settings, profiles, catalog, notifications },
     async start() {
-      await Promise.all([settings.load(), presets.load(), history.load(), profiles.load()]);
+      await Promise.all([settings.load(), presets.load(), history.load(), profiles.load(), notificationStore.load()]);
       const lost = await history.recoverOpen(new Date(deps.clock.now()).toISOString(), deps.processAlive);
       if (lost > 0) log(`history: ${lost} run(s) were in progress when the previous sidecar stopped; recorded as failed`);
       await catalog.refreshAll().catch((err: unknown) => log(`category load failed: ${String(err)}`));
@@ -298,6 +327,7 @@ export function createApp(deps: AppDeps): LurkApp {
       await schedules.stop();
       runs.stopAll(reason);
       await Promise.all([runs.settle(), logins.closeAll()]);
+      await notifications.settle();
       // Released after the runs ended, so the scheduler has recorded how each one finished.
       await schedules.close();
     },

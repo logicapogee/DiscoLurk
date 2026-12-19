@@ -21,7 +21,8 @@ import { FixtureForum, fixtureSite } from '@disco-lurk/core/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { createApp, defaultPreset, isNewer, type LurkApp, type ShellChannel } from './app';
-import type { ActiveRun, LoginView, RunRecord, ScheduleHistoryEntry, ScheduleList, ServerFrame, Settings, StoredPreset } from './contract';
+import type { ActiveRun, LoginView, NotificationChannel, NotificationChannelView, NotificationProviderDescriptor, NotificationTestResult, RunRecord, ScheduleHistoryEntry, ScheduleList, ServerFrame, Settings, StoredPreset } from './contract';
+import type { NotificationSender } from './notifications';
 import { startServer, type LurkServer } from './server';
 import { DEFAULT_SETTINGS, RunHistory } from './store';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -72,6 +73,8 @@ interface BootOptions {
   /** Answers the progress page; the fixture site then reports one. */
   progress?: (kind: 'initial' | 'final') => LevelSnapshot | null;
   extraSites?: Site[];
+  envNotifications?: readonly NotificationChannel[];
+  notificationSender?: NotificationSender;
 }
 
 async function boot(opts: BootOptions = {}): Promise<Harness> {
@@ -126,6 +129,8 @@ async function boot(opts: BootOptions = {}): Promise<Harness> {
     latestRelease: async () => ({ tag: 'v1.3.0', url: 'https://example.invalid/r' }),
     releasePage: 'https://example.invalid/releases',
     ...(opts.headlessOnly ? { headlessOnly: true } : {}),
+    ...(opts.envNotifications ? { envNotifications: opts.envNotifications } : {}),
+    ...(opts.notificationSender ? { notificationSender: opts.notificationSender } : {}),
   });
   await app.start();
   const token = randomBytes(32).toString('base64url');
@@ -679,6 +684,82 @@ describe('server API', () => {
     expect((await call('DELETE', '/profiles/fx/main')).status).toBe(204);
     expect((await call('POST', '/shutdown')).status).toBe(202);
     expect(h.shutdowns()).toBe(1);
+  });
+
+  it('manages notification channels, protects env channels and secrets, and dispatches on run outcomes', async () => {
+    const delivered: Array<{ type: string; key: unknown; title: string; body: string }> = [];
+    const envChannel: NotificationChannel = {
+      id: 'env-bark',
+      name: '环境 Bark',
+      type: 'Bark',
+      enabled: true,
+      triggers: { success: false, error: true, needsLogin: true, skipped: true },
+      config: { BARK_KEY: 'env-secret-bark-key' },
+    };
+    const h = await boot({
+      envNotifications: [envChannel],
+      notificationSender: async (ch, title, body) => {
+        delivered.push({ type: ch.type, key: ch.config.BARK_KEY ?? ch.config.TELEGRAM_BOT_TOKEN, title, body });
+      },
+    });
+    const call = api(h);
+    await withProfile(h);
+    const ws = await events(h);
+
+    const providers = await call<NotificationProviderDescriptor[]>('GET', '/notifications/providers');
+    expect(providers.status).toBe(200);
+    expect(providers.body.map((p) => p.type)).toContain('Bark');
+    expect(providers.body.map((p) => p.type)).toContain('Telegram');
+
+    const initial = await call<NotificationChannelView[]>('GET', '/notifications/channels');
+    expect(initial.body).toHaveLength(1);
+    expect(initial.body[0]).toMatchObject({ id: 'env-bark', source: 'env', config: { BARK_KEY: '••••••' } });
+    expect((await call('DELETE', '/notifications/channels/env-bark')).status).toBe(409);
+
+    const saved = await call<NotificationChannelView[]>('PUT', '/notifications/channels/tg-ok', {
+      id: 'tg-ok',
+      name: 'Telegram 成功通知',
+      type: 'Telegram',
+      enabled: true,
+      triggers: { success: true, error: false, needsLogin: false, skipped: false },
+      config: { TELEGRAM_BOT_TOKEN: 'tg-super-secret', TELEGRAM_CHAT_ID: '-100123' },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body.find((c) => c.id === 'tg-ok')?.config.TELEGRAM_CHAT_ID).toBe(-100123);
+    await ws.until((f) => f.type === 'notifications' && f.channels.some((c) => c.id === 'tg-ok'));
+
+    const diag = await call<Record<string, unknown>>('GET', '/diagnostics');
+    const diagJson = JSON.stringify(diag.body);
+    expect(diagJson).not.toContain('env-secret-bark-key');
+    expect(diagJson).not.toContain('tg-super-secret');
+    expect(diagJson).toContain('tg-ok');
+
+    const testEnv = await call<NotificationTestResult>('POST', '/notifications/test', { id: 'env-bark' });
+    expect(testEnv.body.ok).toBe(true);
+    expect(delivered.at(-1)?.key).toBe('env-secret-bark-key');
+    delivered.length = 0;
+
+    await call('PUT', '/presets/p1', { preset: preset({ runMode: { kind: 'topics', min: 1, max: 1 } }) });
+    const run1 = (await call<ActiveRun>('POST', '/runs', { presetId: 'p1' })).body.runId;
+    await ws.until((f) => f.type === 'run' && f.run.runId === run1 && f.record !== undefined);
+    await h.app.services.notifications.settle();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ type: 'Telegram', key: 'tg-super-secret' });
+    expect(delivered[0]!.title).toContain('运行完成');
+    delivered.length = 0;
+
+    h.auth.next = async () => ({ status: 'needs-auth' });
+    const run2 = (await call<ActiveRun>('POST', '/runs', { presetId: 'p1' })).body.runId;
+    await ws.until((f) => f.type === 'run' && f.run.runId === run2 && f.record !== undefined);
+    await h.app.services.notifications.settle();
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ type: 'Bark', key: 'env-secret-bark-key' });
+    expect(delivered[0]!.title).toContain('需要登录');
+
+    const afterDel = await call<NotificationChannelView[]>('DELETE', '/notifications/channels/tg-ok');
+    expect(afterDel.status).toBe(200);
+    expect(afterDel.body.some((c) => c.id === 'tg-ok')).toBe(false);
+    ws.ws.close();
   });
 });
 

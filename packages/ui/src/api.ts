@@ -3,6 +3,11 @@ import type {
   ActiveRun,
   LoggedEvent,
   LoginView,
+  NotificationChannel,
+  NotificationChannelView,
+  NotificationProviderDescriptor,
+  NotificationTestRequest,
+  NotificationTestResult,
   ProfileCreate,
   ProfilePatch,
   ProfileView,
@@ -123,6 +128,13 @@ export class Api {
   saveSettings = (patch: Partial<Settings>) => this.json<Settings>('PUT', '/settings', patch);
   rotateToken = () => this.json<{ token: string }>('POST', '/token/rotate');
   updateCheck = () => this.json<UpdateInfo>('GET', '/update-check');
+
+  notificationProviders = () => this.json<NotificationProviderDescriptor[]>('GET', '/notifications/providers');
+  notificationChannels = () => this.json<NotificationChannelView[]>('GET', '/notifications/channels');
+  saveNotificationChannel = (channel: NotificationChannel) =>
+    this.json<NotificationChannelView[]>('PUT', `/notifications/channels/${encodeURIComponent(channel.id)}`, channel);
+  deleteNotificationChannel = (id: string) => this.json<NotificationChannelView[]>('DELETE', `/notifications/channels/${encodeURIComponent(id)}`);
+  testNotification = (req: NotificationTestRequest) => this.json<NotificationTestResult>('POST', '/notifications/test', req);
 
   schedules = () => this.json<ScheduleList>('GET', '/schedules');
   saveSchedule = (spec: ScheduleSpec) => this.json<ScheduleList>('PUT', `/schedules/${encodeURIComponent(spec.id)}`, spec);

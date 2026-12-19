@@ -105,6 +105,7 @@ function mount(api: ReturnType<typeof fakeApi>, page: () => ReturnType<typeof h<
     logins: {},
     history: [],
     schedules: { available: true, schedules: [] },
+    notifications: [],
     update: null,
     ...patch,
   };
@@ -455,12 +456,72 @@ describe('spec pages', () => {
   });
 
   it('lists the built-in sites on the settings page without a way to add one', async () => {
-    const api = { ...fakeApi(), doctor: vi.fn(async () => ({ version: 'x', platform: 'p', arch: 'a', generatedAt: at, checks: [] })) };
+    const api = {
+      ...fakeApi(),
+      doctor: vi.fn(async () => ({ version: 'x', platform: 'p', arch: 'a', generatedAt: at, checks: [] })),
+      notificationProviders: vi.fn(async () => []),
+    };
     mount(api as never, () => h(SettingsPage, { onTokenRotated: () => {} }));
     await screen.findByText(copy.settings.sitesHint);
     expect(screen.getByText(siteView.site.displayName)).toBeTruthy();
     expect(screen.queryByRole('textbox', { name: '地址' })).toBeNull();
     expect(screen.queryByText(/关闭窗口时隐藏到托盘/)).toBeNull();
+  });
+
+  it('adds, tests and saves a Bark notification channel in settings, and renders env channels read-only', async () => {
+    const providers = [
+      {
+        type: 'Bark',
+        label: 'Bark',
+        featured: true,
+        configFields: [
+          { key: 'BARK_KEY', type: 'string' as const, title: 'Device Key 或推送链接', required: true, secret: true },
+          { key: 'BARK_SERVER', type: 'string' as const, title: '服务器地址', required: false, default: 'https://api.day.app' },
+        ],
+        optionFields: [],
+      },
+    ];
+    const savedList = [
+      {
+        id: 'env-bark',
+        name: '环境 Bark',
+        type: 'Bark',
+        enabled: true,
+        triggers: { success: true, error: true, needsLogin: true, skipped: false },
+        config: { BARK_KEY: '••••••' },
+        source: 'env' as const,
+      },
+    ];
+    const api = {
+      ...fakeApi(),
+      doctor: vi.fn(async () => ({ version: 'x', platform: 'p', arch: 'a', generatedAt: at, checks: [] })),
+      notificationProviders: vi.fn(async () => providers),
+      saveNotificationChannel: vi.fn(async (ch) => [...savedList, { ...ch, source: 'file' as const }]),
+      deleteNotificationChannel: vi.fn(async () => savedList),
+      testNotification: vi.fn(async () => ({ ok: true, durationMs: 42 })),
+    };
+    mount(api as never, () => h(SettingsPage, { onTokenRotated: () => {} }), { notifications: savedList });
+
+    await screen.findByText('环境 Bark');
+    expect(screen.getByText(copy.notifications.envChip)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: copy.notifications.add }));
+    const nameInput = await screen.findByLabelText(copy.notifications.name);
+    fireEvent.input(nameInput, { target: { value: '我的 iPhone' } });
+    const keyInput = screen.getByLabelText('Device Key 或推送链接');
+    fireEvent.input(keyInput, { target: { value: 'my-bark-key' } });
+
+    // Click "发送测试" inside the editor form (the second test button after the env channel card's test button).
+    const testButtons = screen.getAllByRole('button', { name: copy.notifications.test });
+    fireEvent.click(testButtons[testButtons.length - 1]!);
+    await screen.findByText(copy.notifications.testOk(42));
+    expect(api.testNotification).toHaveBeenCalledWith({
+      draft: { name: '我的 iPhone', type: 'Bark', config: { BARK_KEY: 'my-bark-key', BARK_SERVER: 'https://api.day.app' } },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: copy.common.save }));
+    await waitFor(() => expect(api.saveNotificationChannel).toHaveBeenCalledTimes(1));
+    await screen.findByText('我的 iPhone');
   });
 });
 

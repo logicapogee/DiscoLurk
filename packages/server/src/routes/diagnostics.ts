@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { diagnosticsSummary } from '../notifications';
 import type { Route } from '../server';
 import { toJsonl } from '../store';
 import { ok, safeFileName, stamp, type AppContext } from './context';
@@ -21,6 +22,7 @@ interface DiagnosticsBundle {
   generatedAt: string;
   doctor: unknown;
   settings: unknown;
+  notifications: unknown;
   sites: unknown;
   profiles: unknown;
   runs: unknown;
@@ -31,8 +33,9 @@ interface DiagnosticsBundle {
 }
 
 /**
- * What a bug report needs and nothing that signs in: the doctor report, settings, sites, Profile
- * states (never their directories), recent runs with their event logs and the newest log files.
+ * What a bug report needs and nothing that signs in: the doctor report, settings, notification
+ * channel metadata (never their credentials), sites, Profile states (never their directories),
+ * recent runs with their event logs and the newest log files.
  */
 async function collectDiagnostics(ctx: AppContext, doctor: () => Promise<unknown>): Promise<DiagnosticsBundle> {
   const runs = ctx.history.list(RECENT_RUNS);
@@ -46,6 +49,7 @@ async function collectDiagnostics(ctx: AppContext, doctor: () => Promise<unknown
     generatedAt: new Date(ctx.clock.now()).toISOString(),
     doctor: await doctor().catch((err: unknown) => ({ error: String(err) })),
     settings: ctx.settings.get(),
+    notifications: diagnosticsSummary(ctx.notifications.listViews()),
     sites: ctx.catalog.sites,
     profiles: (await ctx.profiles.list((id) => ctx.gate.isBusy(id))).map(({ proxy: _proxy, ...p }) => p),
     runs,

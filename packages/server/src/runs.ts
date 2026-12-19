@@ -15,8 +15,9 @@ import {
   type Site,
   type StopRequest,
 } from '@disco-lurk/core';
-import type { ActiveRun, LoggedEvent, RunRecord, StoredPreset } from './contract';
+import type { ActiveRun, LoggedEvent, NotificationEvent, RunRecord, StoredPreset } from './contract';
 import { EventHub, HttpError } from './hub';
+import { formatRunResultMessage } from './notifications';
 import type { RunHistory } from './store';
 
 /**
@@ -93,9 +94,11 @@ export class SiteCatalog {
   }
 }
 
-/** The shell side of notifications; absent outside the desktop sidecar. */
+/** Native desktop notifications (via the desktop shell), plus `run-skipped` forwarding to push channels. */
 type NotifyKind = 'run-started' | 'run-completed' | 'run-failed' | 'needs-login' | 'run-skipped';
 export type Notify = (kind: NotifyKind, title: string, body: string) => void;
+/** Multi-channel push notifications (Bark, Telegram, etc.); independent of desktop native notifications. */
+export type PushNotify = (event: NotificationEvent, title: string, body: string) => void;
 
 interface RunManagerDeps {
   coordinator: RunCoordinator;
@@ -106,6 +109,7 @@ interface RunManagerDeps {
   clock: Clock;
   newSeed(): number;
   notify: Notify;
+  push?: PushNotify;
   onActiveChange?(count: number): void;
   /** Hears who a run signed in as, so the Profile record can show the account. */
   onSignedIn?(profileId: ProfileId, username: string, at: string): Promise<void>;
@@ -178,6 +182,7 @@ export class RunManager {
       skippingWait: false,
     };
     let askedToSignIn = false;
+    let pushedNeedsLogin = false;
     let seq = 0;
     const runIdJson = JSON.stringify(plan.id);
     const emit = (event: RunEvent) => {
@@ -195,6 +200,11 @@ export class RunManager {
         if (NEEDS_LOGIN_STATES.has(event.state) && !askedToSignIn) {
           askedToSignIn = true;
           this.deps.notify('needs-login', '需要登录', `${presetName}：请在浏览器窗口中登录，或在 Profile 页重新登录`);
+        }
+        if ((NEEDS_LOGIN_STATES.has(event.state) || event.state === 'challenge_detected') && !pushedNeedsLogin) {
+          pushedNeedsLogin = true;
+          const why = event.state === 'challenge_detected' ? '站点触发验证页，请手动处理后重试' : '请在浏览器窗口中登录，或在 Profile 页重新登录';
+          this.deps.push?.('needsLogin', `DiscoLurk 需要登录 · ${presetName}`, `Profile：${plan.profileId}\n${why}`);
         }
       }
     };
@@ -220,7 +230,7 @@ export class RunManager {
         release();
         this.deps.hub.publish({ type: 'run', run: structuredClone(view), record });
         this.deps.onActiveChange?.(this.live.size);
-        this.announce(presetName, result);
+        this.announce(presetName, plan.profileId, result, pushedNeedsLogin);
       }
       await onEnded?.(result).catch((err: unknown) => this.deps.log?.(`run ${plan.id}: recording its end for the scheduler failed: ${String(err)}`));
     };
@@ -236,7 +246,11 @@ export class RunManager {
     return structuredClone(view);
   }
 
-  private announce(presetName: string, result: RunResult) {
+  private announce(presetName: string, profileId: ProfileId, result: RunResult, pushedNeedsLogin: boolean) {
+    const pushMsg = formatRunResultMessage(presetName, profileId, result);
+    if (pushMsg && !(pushMsg.event === 'needsLogin' && pushedNeedsLogin)) {
+      this.deps.push?.(pushMsg.event, pushMsg.title, pushMsg.body);
+    }
     const c = result.stats.confirmed;
     if (result.failure?.code === 'needs-auth' || result.failure?.code === 'challenge-detected') return;
     if (result.outcome === 'failed') {

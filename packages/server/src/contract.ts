@@ -146,6 +146,77 @@ export interface ScheduleHistoryEntry {
   ended?: { at: string; outcome: RunResult['outcome']; stopCause: RunResult['stopCause']; failure?: string };
 }
 
+export type NotificationEvent = 'success' | 'error' | 'needsLogin' | 'skipped';
+
+export interface NotificationTriggers {
+  /** Run finished without failure (excludes user stops and app exits). */
+  success: boolean;
+  error: boolean;
+  /** Run requires sign-in or hit a challenge page. */
+  needsLogin: boolean;
+  /** A scheduled run was skipped. */
+  skipped: boolean;
+}
+
+export const DEFAULT_TRIGGERS: NotificationTriggers = {
+  success: true,
+  error: true,
+  needsLogin: true,
+  skipped: false,
+};
+
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  type: string;
+  enabled: boolean;
+  triggers: NotificationTriggers;
+  config: Record<string, unknown>;
+  option?: Record<string, unknown>;
+}
+
+export interface NotificationChannelView extends NotificationChannel {
+  /** `env` channels come from `LURK_NOTIFY_*`, are read-only, and have secrets masked. */
+  source: 'file' | 'env';
+}
+
+export interface NotificationFieldDescriptor {
+  key: string;
+  type: 'string' | 'number' | 'boolean' | 'select' | 'array' | 'object';
+  title: string;
+  description?: string;
+  required: boolean;
+  secret?: boolean;
+  default?: unknown;
+  options?: Array<{ label: string; value: string | number }>;
+}
+
+export interface NotificationProviderDescriptor {
+  type: string;
+  label: string;
+  /** Listed first under the featured provider group in the UI. */
+  featured: boolean;
+  configFields: NotificationFieldDescriptor[];
+  optionFields: NotificationFieldDescriptor[];
+}
+
+/** Provide either `id` (a saved or `env` channel) or an unsaved `draft`, not both. */
+export interface NotificationTestRequest {
+  id?: string;
+  draft?: {
+    name?: string;
+    type: string;
+    config: Record<string, unknown>;
+    option?: Record<string, unknown>;
+  };
+}
+
+export interface NotificationTestResult {
+  ok: boolean;
+  durationMs: number;
+  error?: string;
+}
+
 export interface ServerInfo {
   version: string;
   /** No display: runs are forced headless and headed sign-in is refused. */
@@ -163,6 +234,7 @@ export type ServerFrame =
   | { type: 'login'; login: LoginView }
   | { type: 'profiles-changed'; profiles: ProfileView[] }
   | { type: 'schedules'; list: ScheduleList }
-  | { type: 'settings'; settings: Settings };
+  | { type: 'settings'; settings: Settings }
+  | { type: 'notifications'; channels: NotificationChannelView[] };
 
 export const HEARTBEAT_MS = 15_000;

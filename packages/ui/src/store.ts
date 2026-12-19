@@ -5,6 +5,7 @@ import type {
   ActiveRun,
   LoggedEvent,
   LoginView,
+  NotificationChannelView,
   ProfileView,
   RunRecord,
   ScheduleList,
@@ -42,6 +43,7 @@ export interface State {
   logins: Record<string, LoginView>;
   history: RunRecord[];
   schedules: ScheduleList;
+  notifications: NotificationChannelView[];
   update: UpdateInfo | null;
 }
 
@@ -71,7 +73,7 @@ export class Store {
   }
 
   static async load(api: Api): Promise<Store> {
-    const [info, sites, profiles, presets, settings, active, logins, history, schedules] = await Promise.all([
+    const [info, sites, profiles, presets, settings, active, logins, history, schedules, notifications] = await Promise.all([
       api.info(),
       api.sites(),
       api.profiles(),
@@ -81,6 +83,7 @@ export class Store {
       api.logins(),
       api.history(),
       api.schedules(),
+      api.notificationChannels(),
     ]);
     const store = new Store(api, {
       info,
@@ -95,6 +98,7 @@ export class Store {
       logins: Object.fromEntries(logins.map((l) => [l.profileId, l])),
       history,
       schedules,
+      notifications,
       update: null,
     });
     await Promise.all(active.map((r) => store.backfill(r.runId)));
@@ -156,14 +160,15 @@ export class Store {
   }
 
   async resync() {
-    const [active, profiles, logins, history, schedules] = await Promise.all([
+    const [active, profiles, logins, history, schedules, notifications] = await Promise.all([
       this.api.activeRuns(),
       this.api.profiles(),
       this.api.logins(),
       this.api.history(),
       this.api.schedules(),
-    ]).catch(() => [null, null, null, null, null] as const);
-    if (!active || !profiles || !logins || !history || !schedules) return;
+      this.api.notificationChannels(),
+    ]).catch(() => [null, null, null, null, null, null] as const);
+    if (!active || !profiles || !logins || !history || !schedules || !notifications) return;
     const finished = Object.fromEntries(Object.entries(this.state.runs).filter(([, r]) => r.result));
     this.set({
       runs: { ...finished, ...Object.fromEntries(active.map((r) => [r.runId, r])) },
@@ -171,6 +176,7 @@ export class Store {
       logins: Object.fromEntries(logins.map((l) => [l.profileId, l])),
       history,
       schedules,
+      notifications,
     });
     await Promise.all(active.map((r) => this.backfill(r.runId)));
   }
@@ -219,6 +225,9 @@ export class Store {
         return;
       case 'settings':
         this.set({ settings: f.settings });
+        return;
+      case 'notifications':
+        this.set({ notifications: f.channels });
         return;
       case 'auth-ok':
       case 'heartbeat':

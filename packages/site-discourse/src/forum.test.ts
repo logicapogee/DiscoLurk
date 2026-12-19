@@ -7,7 +7,7 @@ import { fixtureSite, VirtualTime } from '@disco-lurk/core/testing';
 import { classifyReturn, discoveredCategories, DiscourseForum, listUrlFor, navigationFailure, parseRateLimit, sortKept } from './forum';
 import { expectedMiss, type ReadOnlyPage } from './page';
 import { StaticPage, timeoutError } from './testing';
-import { usernameFromPreloaded, usernameFromUrl } from './auth';
+import { unifiedNewViewFromPreloaded, usernameFromPreloaded, usernameFromUrl } from './auth';
 import { WHEEL } from './wheel';
 import { loginForm, timingsReceipt, timingsUrlOf } from './session';
 import { parseTimingsBody } from './parse';
@@ -276,10 +276,30 @@ describe('docofcard trust level page while signed out', () => {
 
 describe('Discourse 429 rate-limit detection and backoff', () => {
   const site = fixtureSite({ baseUrl: 'https://time.fly', progressSource: 'trust-level-docofcard', progressUrl: 'https://time.fly/my/trust-level' });
+  const bankCat = { name: 'bank', path: '/c/bank/6', id: 6, enabledByDefault: true };
   const rateLimitHtml = '<html><body>您执行此操作的次数过多。请稍等 5 秒后再试。</body></html>';
   const tableHtml =
     '<header><a id="current-user"></a></header><table class="docofcard-tools-trust-level-progress__table"><tbody>' +
     '<tr class="is-complete"><th scope="row">进入过的主题</th><td>✓</td><td>9</td><td>5</td></tr></tbody></table>';
+  const listRowHtml = (id = '7', title = 'Seven', footer = false) =>
+    `<header><a id="current-user"></a></header><table><tbody>` +
+    `<tr class="topic-list-item" data-topic-id="${id}"><td><a class="title raw-link raw-topic-link" href="/t/${title.toLowerCase()}/${id}">${title}</a></td></tr>` +
+    `</tbody></table>${footer ? '<footer class="topic-list-bottom"></footer>' : ''}`;
+  const withDialog = (html: string, waitSec = 1) =>
+    `${html}<div id="dialog-holder"><div class="dialog-body">您执行此操作的次数过多。请稍等 ${waitSec} 秒后再试。</div>` +
+    `<div class="dialog-footer"><button class="btn-primary">确定</button></div></div>`;
+  const dismissible = (page: StaticPage, cleanHtml: string) => {
+    let dismissed = 0;
+    return {
+      count: () => dismissed,
+      rateLimitDialog: {
+        dismiss: async () => {
+          dismissed++;
+          page.html = cleanHtml;
+        },
+      },
+    };
+  };
 
   it('parses Chinese and English Discourse rate-limit messages', () => {
     expect(parseRateLimit('您执行此操作的次数过多。请稍等 5 秒后再试。')).toEqual({ retryAfterSec: 5 });
@@ -307,11 +327,7 @@ describe('Discourse 429 rate-limit detection and backoff', () => {
   });
 
   it('backs off and reloads when an in-app 429 dialog appears while waiting for content', async () => {
-    const dialogHtml =
-      '<header><a id="current-user"></a></header><div class="dialog-body">您执行此操作的次数过多。请稍等 5 秒后再试。</div>';
-    const okListHtml =
-      '<header><a id="current-user"></a></header><table><tbody>' +
-      '<tr class="topic-list-item" data-topic-id="7"><td><a class="title raw-link raw-topic-link" href="/t/seven/7">Seven</a></td></tr></tbody></table>';
+    const dialogHtml = withDialog('<header><a id="current-user"></a></header>', 5);
     let reloads = 0;
     const page = new StaticPage('https://time.fly/', '');
     // Simulate SPA shell loading cleanly on goto, then an async XHR 429 dialog appearing before rows render.
@@ -329,7 +345,7 @@ describe('Discourse 429 rate-limit detection and backoff', () => {
         page.html = '<header><a id="current-user"></a></header>';
       } else if (kind === 'reload') {
         reloads++;
-        page.html = okListHtml;
+        page.html = listRowHtml();
       }
     };
     const t = forumWith(page, { site });
@@ -351,11 +367,8 @@ describe('Discourse 429 rate-limit detection and backoff', () => {
     expect(t.warnings).toEqual(['rate-limited', 'rate-limited', 'rate-limited']);
   });
 
-  it('spaces back-to-back full-page navigations to avoid triggering bursts', async () => {
-    const listHtml =
-      '<header><a id="current-user"></a></header><table><tbody>' +
-      '<tr class="topic-list-item" data-topic-id="7"><td><a class="title raw-link raw-topic-link" href="/t/seven/7">Seven</a></td></tr></tbody></table>';
-    const page = new StaticPage('about:blank', listHtml);
+  it('spaces back-to-back full-page navigations and widens spacing after HTTP 429', async () => {
+    const page = new StaticPage('about:blank', listRowHtml());
     const navTimes: number[] = [];
     const t = forumWith(page, { site });
     page.onNavigate = (kind) => {
@@ -365,7 +378,127 @@ describe('Discourse 429 rate-limit detection and backoff', () => {
     await t.time.drive(t.forum.ensureAuthenticated('headless-check', signal));
     await t.time.drive(t.forum.collectTopics({ name: 'general', path: '/c/general/4', id: 4, enabledByDefault: true }, { browseMode: 'quick' }, signal));
     expect(navTimes).toHaveLength(2);
-    expect(navTimes[1]! - navTimes[0]!).toBeGreaterThanOrEqual(1_500);
+    expect(navTimes[1]! - navTimes[0]!).toBeGreaterThanOrEqual(3_500);
+
+    t.forum.recordRateLimit(1);
+    const beforeRl = t.time.clock.monotonic();
+    await t.time.drive(t.forum.collectTopics(bankCat, { browseMode: 'quick' }, signal));
+    expect(navTimes[2]! - beforeRl).toBeGreaterThanOrEqual(3_000);
+    await t.time.drive(t.forum.collectTopics({ name: 'mobile', path: '/c/mobile/7', id: 7, enabledByDefault: true }, { browseMode: 'quick' }, signal));
+    expect(navTimes[3]! - navTimes[2]!).toBeGreaterThanOrEqual(5_000);
+  });
+
+  it('retries when an empty filtered list renders its footer alongside a late XHR 429 dialog', async () => {
+    const emptyShell = '<header><a id="current-user"></a></header><footer class="topic-list-bottom"></footer>';
+    let reloads = 0;
+    const page = new StaticPage('https://time.fly/', '');
+    const t = forumWith(page, { site });
+    page.onNavigate = (kind) => {
+      if (kind === 'goto') {
+        page.address = 'https://time.fly/c/bank/6/l/new?order=posts';
+        page.html = emptyShell;
+        // Fires during the 1–2s GLANCE pause.
+        t.time.at(t.time.clock.monotonic() + 500, () => {
+          page.html = withDialog(emptyShell);
+        });
+      } else if (kind === 'reload') {
+        reloads++;
+        page.html = listRowHtml('9', 'Nine', true);
+      }
+    };
+    const batch = await t.time.drive(
+      t.forum.collectTopics(bankCat, { browseMode: 'deep', lists: ['new'], fallbackToCategory: false }, new AbortController().signal),
+    );
+    expect(batch.topics.map((r) => r.id)).toEqual(['9']);
+    expect(reloads).toBe(1);
+    expect(t.warnings).toEqual(['rate-limited']);
+  });
+
+  it('dismisses an in-app 429 modal that appears on top of rendered list rows', async () => {
+    const okListHtml = listRowHtml();
+    const page = new StaticPage('https://time.fly/', '');
+    const dialog = dismissible(page, okListHtml);
+    const t = forumWith(page, { site, rateLimitDialog: dialog.rateLimitDialog });
+    page.onNavigate = (kind) => {
+      if (kind === 'goto') {
+        page.address = 'https://time.fly/c/bank/6';
+        page.html = okListHtml;
+        t.time.at(t.time.clock.monotonic() + 500, () => {
+          page.html = withDialog(okListHtml);
+        });
+      }
+    };
+    const batch = await t.time.drive(t.forum.collectTopics(bankCat, { browseMode: 'quick' }, new AbortController().signal));
+    expect(batch.topics.map((r) => r.id)).toEqual(['7']);
+    expect(dialog.count()).toBe(1);
+    expect(t.warnings).toEqual(['rate-limited']);
+  });
+
+  it('dismisses an in-app 429 modal that appears when returning to the list', async () => {
+    const LIST = 'https://time.fly/c/bank/6';
+    const okListHtml = listRowHtml();
+    const page = new StaticPage(LIST, okListHtml);
+    const dialog = dismissible(page, okListHtml);
+    const t = forumWith(page, { site, rateLimitDialog: dialog.rateLimitDialog });
+    const signal = new AbortController().signal;
+    await t.time.drive(t.forum.collectTopics(bankCat, { browseMode: 'quick' }, signal));
+    page.onNavigate = (kind) => {
+      if (kind === 'goBack') {
+        page.address = LIST;
+        page.html = withDialog(okListHtml);
+      }
+    };
+    const verification = await t.time.drive(t.forum.returnAndVerify({ topic: { id: '7', title: 'Seven', unread: false, pinned: false }, entered: true }, signal));
+    expect(verification).toBe('not-applicable');
+    expect(dialog.count()).toBe(1);
+    expect(t.warnings).toEqual(['rate-limited']);
+  });
+
+  it('dismisses a 429 modal and retries clicking a topic when clicking triggers an in-app 429', async () => {
+    const LIST = 'https://time.fly/c/bank/6';
+    const okListHtml = listRowHtml();
+    const page = new StaticPage(LIST, okListHtml);
+    const dialog = dismissible(page, okListHtml);
+    let clicks = 0;
+    const t = forumWith(page, {
+      site,
+      titleLinks: {
+        click: async () => {
+          clicks++;
+          if (clicks === 1) {
+            page.html = withDialog(okListHtml);
+          } else {
+            page.address = 'https://time.fly/t/seven/7';
+            page.html = '<header><a id="current-user"></a></header><div class="topic-post"></div>';
+          }
+        },
+      },
+      rateLimitDialog: dialog.rateLimitDialog,
+    });
+    const signal = new AbortController().signal;
+    await t.time.drive(t.forum.collectTopics(bankCat, { browseMode: 'quick' }, signal));
+    const visit = await t.time.drive(t.forum.enterFromList({ id: '7', title: 'Seven', unread: false, pinned: false }, signal));
+    expect(visit).toMatchObject({ entered: true });
+    expect(clicks).toBe(2);
+    expect(dialog.count()).toBe(1);
+    expect(t.warnings).toEqual(['rate-limited']);
+  });
+
+  it('skips redundant /l/unread when #data-preloaded reports unified new_new_view_enabled', async () => {
+    const preloaded = JSON.stringify({ currentUser: JSON.stringify({ id: 1, username: 'Meow', new_new_view_enabled: true }) });
+    const emptyUnified = `<div id="data-preloaded" data-preloaded='${preloaded}'></div><header><a id="current-user"></a></header><footer class="topic-list-bottom"></footer>`;
+    expect(unifiedNewViewFromPreloaded(emptyUnified)).toBe(true);
+    const page = new StaticPage('https://time.fly/', emptyUnified);
+    page.onNavigate = (_kind, url) => {
+      page.address = url ?? page.address;
+      page.html = emptyUnified;
+    };
+    const t = forumWith(page, { site });
+    const signal = new AbortController().signal;
+    await t.time.drive(t.forum.readUsername(signal));
+    const batch = await t.time.drive(t.forum.collectTopics(bankCat, { browseMode: 'deep', lists: ['new', 'unread'], fallbackToCategory: false }, signal));
+    expect(batch.topics).toEqual([]);
+    expect(page.navigations).toEqual(['goto https://time.fly/c/bank/6/l/new?order=posts']);
   });
 });
 

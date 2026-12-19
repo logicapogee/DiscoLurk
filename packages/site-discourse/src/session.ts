@@ -1,11 +1,11 @@
-import type { Page, Request } from 'playwright-core';
+import type { Page, Request, Response } from 'playwright-core';
 import { pauseWithin, RunError, untilAbort, type BrowserChannel, type ForumSession, type RuntimeDeps, type Site, type TimingsReceipt } from '@disco-lurk/core';
 import type { Composer, LikeButton } from './actions';
 import { launchProfile, type BrowserSession } from './browser';
-import { DiscourseForum, titleLinkSelector, type Credentials, type LoginForm, type TitleLinks } from './forum';
+import { DiscourseForum, titleLinkSelector, type Credentials, type LoginForm, type RateLimitDialog, type TitleLinks } from './forum';
 import { PAGE_TIMEOUTS, PageView, TargetWatch, targetClosed } from './page';
 import { parseTimingsBody } from './parse';
-import { COMPOSER_DISCARD, COMPOSER_DISCARD_CONFIRM, EDITOR_SELECTORS, likeButtonOf, SELECTORS } from './selectors';
+import { COMPOSER_DISCARD, COMPOSER_DISCARD_CONFIRM, EDITOR_SELECTORS, likeButtonOf, RATE_LIMIT_DIALOG_CONFIRM, SELECTORS } from './selectors';
 
 interface OpenForumOptions {
   site: Site;
@@ -46,6 +46,10 @@ function titleLinks(page: Page, call: PageCall): TitleLinks {
 
 function likeButton(page: Page, call: PageCall): LikeButton {
   return { click: (postNumber) => call(() => page.locator(likeButtonOf(postNumber)).first().click({ timeout: PAGE_TIMEOUTS.actionMs })) };
+}
+
+function rateLimitDialog(page: Page, call: PageCall): RateLimitDialog {
+  return { dismiss: () => call(() => page.locator(RATE_LIMIT_DIALOG_CONFIRM).first().click({ timeout: PAGE_TIMEOUTS.actionMs })) };
 }
 
 /** Typing goes through `fill`, which works on a textarea and a contenteditable ProseMirror editor alike. */
@@ -95,16 +99,41 @@ export async function timingsReceipt(timingsUrl: string, request: FinishedReques
   return (await acknowledgedPost(timingsUrl, request)) ? parseTimingsBody(request.postData()) : null;
 }
 
+export interface RateLimitEvent {
+  url: string;
+  retryAfterSec: number;
+}
+
+/** Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into whole seconds (min 1, default 5). */
+export function parseRetryAfter(header: string | undefined): number {
+  if (!header) return 5;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) return Math.max(1, Number(trimmed));
+  const at = Date.parse(trimmed);
+  if (!Number.isNaN(at)) return Math.max(1, Math.ceil((at - Date.now()) / 1_000));
+  return 5;
+}
+
+function sameOrigin(origin: string, url: string): boolean {
+  if (!url.startsWith(origin)) return false;
+  const next = url[origin.length];
+  return next === undefined || next === '/' || next === '?' || next === '#';
+}
+
+type SiteResponse = Pick<Response, 'url' | 'status' | 'headers'>;
+
 /**
- * Follows the page's finished requests: acknowledged read receipts go to `onTimings`, acknowledged
- * new posts are counted. A request whose response can no longer be read because the page closed
- * proves nothing; any other failure to read one is reported as a warning.
+ * Observes the page's network events: finished requests send acknowledged read receipts to
+ * `onTimings` and count acknowledged new posts; same-origin HTTP 429 responses go to
+ * `onRateLimit`. A finished request whose response cannot be read because the page closed proves
+ * nothing; any other read failure is reported as a warning.
  */
 export function watchSiteRequests(
   page: Pick<Page, 'on'>,
   site: Pick<Site, 'baseUrl'>,
-  opts: { onTimings?: (receipt: TimingsReceipt) => void; warn: (code: string, message: string) => void },
+  opts: { onTimings?: (receipt: TimingsReceipt) => void; onRateLimit?: (event: RateLimitEvent) => void; warn: (code: string, message: string) => void },
 ): { postsAcknowledged(): number } {
+  const origin = new URL(site.baseUrl).origin;
   const timingsUrl = timingsUrlOf(site);
   const postsUrl = postsUrlOf(site);
   let posts = 0;
@@ -118,6 +147,13 @@ export function watchSiteRequests(
       if (ok) posts++;
     }, failed);
   });
+  if (opts.onRateLimit) {
+    const notify = opts.onRateLimit;
+    page.on('response', (response: SiteResponse) => {
+      if (response.status() !== 429 || !sameOrigin(origin, response.url())) return;
+      notify({ url: response.url(), retryAfterSec: parseRetryAfter(response.headers()['retry-after']) });
+    });
+  }
   return { postsAcknowledged: () => posts };
 }
 
@@ -177,7 +213,12 @@ export async function openDiscourseForum(opts: OpenForumOptions): Promise<ForumS
   browser.page.on('close', () => watch.markClosed());
   browser.page.on('crash', () => watch.markCrashed());
   const warn = opts.warn ?? (() => {});
-  const requests = watchSiteRequests(browser.page, opts.site, { ...(opts.onTimings ? { onTimings: opts.onTimings } : {}), warn });
+  let forum: DiscourseForum | undefined;
+  const requests = watchSiteRequests(browser.page, opts.site, {
+    ...(opts.onTimings ? { onTimings: opts.onTimings } : {}),
+    onRateLimit: (event) => forum?.recordRateLimit(event.retryAfterSec),
+    warn,
+  });
   const call = watch.call;
   const session = browser;
   // Closing a browser the user already closed must still release the Profile lock.
@@ -186,12 +227,13 @@ export async function openDiscourseForum(opts: OpenForumOptions): Promise<ForumS
       if (!targetClosed(err)) throw err;
     });
   const page = new PageView(browser.page, watch);
-  const forum = new DiscourseForum({
+  forum = new DiscourseForum({
     site: opts.site,
     page,
     titleLinks: titleLinks(browser.page, call),
     likeButton: likeButton(browser.page, call),
     composer: composer(browser.page, call, requests.postsAcknowledged),
+    rateLimitDialog: rateLimitDialog(browser.page, call),
     replyTemplates: opts.replyTemplates ?? [],
     deps: opts.deps,
     headless: opts.headless,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Page } from 'playwright-core';
 import { VirtualTime } from '@disco-lurk/core/testing';
-import { acknowledgedPost, loginForm, watchSiteRequests } from './session';
+import { acknowledgedPost, loginForm, parseRetryAfter, watchSiteRequests } from './session';
 
 describe('B10 login form', () => {
   it('a stop request ends a submit whose page call hangs, without waiting for its timeout', async () => {
@@ -44,11 +44,16 @@ function finished(url: string, opts: { method?: string; status?: number; body?: 
   };
 }
 
-/** A page that only hands out its `requestfinished` listener. */
+/** A page that records event listeners by name (`requestfinished`, `response`). */
 function listeningPage() {
-  let listener: ((request: Finished) => void) | undefined;
-  const page = { on: (_event: string, fn: (request: Finished) => void) => void (listener = fn) } as unknown as Pick<Page, 'on'>;
-  return { page, finish: (request: Finished) => listener!(request) };
+  const handlers = new Map<string, (arg: unknown) => void>();
+  const page = { on: (event: string, fn: (arg: unknown) => void) => void handlers.set(event, fn) } as unknown as Pick<Page, 'on'>;
+  return {
+    page,
+    finish: (request: Finished) => handlers.get('requestfinished')?.(request),
+    respond: (url: string, status: number, headers: Record<string, string> = {}) =>
+      handlers.get('response')?.({ url: () => url, status: () => status, headers: () => headers }),
+  };
 }
 
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -87,5 +92,30 @@ describe('A07 a reply is acknowledged by the site, read from finished requests',
     finish(failing(new Error('Protocol error')));
     await settle();
     expect(warnings).toEqual(['request-unreadable']);
+  });
+});
+
+describe('watchSiteRequests HTTP 429 observer', () => {
+  it('parses Retry-After seconds and falls back to 5s when absent or invalid', () => {
+    expect(parseRetryAfter('1')).toBe(1);
+    expect(parseRetryAfter('12')).toBe(12);
+    expect(parseRetryAfter('0')).toBe(1);
+    expect(parseRetryAfter(undefined)).toBe(5);
+    expect(parseRetryAfter('not-a-date')).toBe(5);
+  });
+
+  it('reports HTTP 429 responses on the site origin and ignores other statuses or origins', () => {
+    const { page, respond } = listeningPage();
+    const hits: Array<{ url: string; retryAfterSec: number }> = [];
+    watchSiteRequests(page, { baseUrl: 'https://time.fly' }, { onRateLimit: (e) => hits.push(e), warn: () => {} });
+    respond('https://time.fly/c/bank/6/l/new.json', 200);
+    respond('https://other.invalid/c/bank/6.json', 429, { 'retry-after': '3' });
+    respond('https://time.fly.evil.example/api', 429, { 'retry-after': '2' });
+    respond('https://time.fly/t/demo/123.json', 429, { 'retry-after': '1' });
+    respond('https://time.fly/c/bank/6/l/unread?order=posts', 429);
+    expect(hits).toEqual([
+      { url: 'https://time.fly/t/demo/123.json', retryAfterSec: 1 },
+      { url: 'https://time.fly/c/bank/6/l/unread?order=posts', retryAfterSec: 5 },
+    ]);
   });
 });

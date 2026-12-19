@@ -71,23 +71,43 @@ export function usernameFromUrl(url: string): string | null {
   return m ? decodeURIComponent(m[1]!) : null;
 }
 
-/**
- * Discourse embeds `currentUser` inside `#data-preloaded[data-preloaded]` on every signed-in HTML
- * page. Reading it from the current page avoids an extra full-page navigation to `/my/activity`.
- */
-export function usernameFromPreloaded(html: string): string | null {
-  if (!html.includes('data-preloaded')) return null;
-  const raw = parseDocument(html).querySelector('#data-preloaded, [data-preloaded]')?.getAttribute('data-preloaded');
+function preloadedCurrentUser(source: string | Document): Record<string, unknown> | null {
+  if (typeof source === 'string' && !source.includes('data-preloaded')) return null;
+  const doc = typeof source === 'string' ? parseDocument(source) : source;
+  const raw = doc.querySelector('#data-preloaded, [data-preloaded]')?.getAttribute('data-preloaded');
   if (!raw) return null;
   try {
     const preloaded = JSON.parse(raw) as Record<string, unknown>;
     const cu = preloaded.currentUser;
     const user = typeof cu === 'string' ? JSON.parse(cu) : cu;
-    const name = typeof user === 'object' && user !== null ? (user as Record<string, unknown>).username : null;
-    return typeof name === 'string' && name.trim() ? name.trim() : null;
+    return typeof user === 'object' && user !== null ? (user as Record<string, unknown>) : null;
   } catch {
     return null;
   }
+}
+
+/** Reads username and unified `/l/new` view flag from Discourse's `#data-preloaded` payload in one parse. */
+export function readPreloadedUser(source: string | Document): { username: string | null; unifiedNewView: boolean | null } {
+  const user = preloadedCurrentUser(source);
+  const name = user?.username;
+  const flag = user?.new_new_view_enabled;
+  return {
+    username: typeof name === 'string' && name.trim() ? name.trim() : null,
+    unifiedNewView: typeof flag === 'boolean' ? flag : null,
+  };
+}
+
+/**
+ * Discourse embeds `currentUser` inside `#data-preloaded[data-preloaded]` on every signed-in HTML
+ * page. Reading it from the current page avoids an extra full-page navigation to `/my/activity`.
+ */
+export function usernameFromPreloaded(html: string): string | null {
+  return readPreloadedUser(html).username;
+}
+
+/** Whether Discourse's unified `/l/new` view (merging new topics and unread replies) is enabled for the signed-in user. */
+export function unifiedNewViewFromPreloaded(html: string): boolean | null {
+  return readPreloadedUser(html).unifiedNewView;
 }
 
 /**

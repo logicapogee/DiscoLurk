@@ -27,7 +27,7 @@ import {
   type WaitRange,
 } from '@disco-lurk/core';
 import { PageActionSurface, performActions, templatePicker, type Composer, type LikeButton } from './actions';
-import { LOGIN_POLL_MS, pollUntil, usernameFromPreloaded, usernameFromUrl, usernameOnPage, waitForCurrentUser, waitUntil } from './auth';
+import { LOGIN_POLL_MS, pollUntil, readPreloadedUser, usernameFromUrl, usernameOnPage, waitForCurrentUser, waitUntil } from './auth';
 import { expectedMiss, type LoadState, type ReadOnlyPage } from './page';
 import { categoryLinks, floorCounterFromText, parseDocument, parseTopicList, type CategoryLink, type FloorReading } from './parse';
 import { parseConnect } from './progress/connect-linuxdo';
@@ -46,6 +46,7 @@ import {
   CONNECT_READY,
   LIST_END,
   RATE_LIMIT_DIALOG,
+  RATE_LIMIT_DIALOG_CONFIRM,
   rowSelector,
   SELECTORS,
   SORTED_BY_POSTS_QUERY,
@@ -63,8 +64,11 @@ const TIMEOUTS = {
   signInPollMs: 1_000,
   connectSettleMs: 2_000,
   visibilityPollMs: 2_000,
-  /** Minimum spacing between back-to-back full-page navigations to avoid Discourse 429 bursts. */
-  minNavGapMs: 1_500,
+  /** Baseline minimum spacing between back-to-back full-page navigations to avoid Discourse 429 bursts. */
+  minNavGapMs: 3_500,
+  maxNavGapMs: 10_000,
+  /** Increment added to navigation spacing per distinct rate-limit episode. */
+  navGapStepMs: 1_500,
 } as const;
 const MAX_RATE_LIMIT_RETRIES = 3;
 const MAX_RATE_LIMIT_WAIT_SEC = 65;
@@ -81,9 +85,14 @@ export interface Credentials {
   password: string;
 }
 
-/** The one click a run makes on a site, on a topic's title link in the current list. */
+/** Clicks a topic's title link in the current list. */
 export interface TitleLinks {
   click(topicId: string): Promise<void>;
+}
+
+/** Dismisses Discourse's in-app 429 alert modal; local UI action only, sending no network request. */
+export interface RateLimitDialog {
+  dismiss(): Promise<void>;
 }
 
 /** Fills and submits the site's login form, pacing the fields like a person. */
@@ -97,6 +106,7 @@ interface DiscourseForumOptions {
   titleLinks: TitleLinks;
   likeButton: LikeButton;
   composer: Composer;
+  rateLimitDialog?: RateLimitDialog;
   /** Reply texts; each is used at most once per run. */
   replyTemplates: readonly string[];
   deps: RuntimeDeps;
@@ -250,8 +260,15 @@ export class DiscourseForum implements ForumPort {
   /** The only holder of the like button and the composer. */
   private readonly actions: PageActionSurface;
   private readonly visibility: VisibilityGate;
-  /** Monotonic timestamp of the last full-page navigation, used to space back-to-back `goto` calls. */
+  /** Monotonic ms of the last full-page navigation (`goto` or `reload`). */
   private lastNavAt: number | null = null;
+  private navGapMs: number = TIMEOUTS.minNavGapMs;
+  /** Monotonic deadline until which new navigations and clicks wait after an HTTP 429 or rate-limit dialog. */
+  private cooldownUntil = 0;
+  /** Monotonic counter of recorded rate-limit signals, used to spot XHR 429s during an action. */
+  private rateLimitCount = 0;
+  private lastRetryAfterSec = 5;
+  private unifiedNewView: boolean | null = null;
 
   constructor(opts: DiscourseForumOptions) {
     this.opts = { warn: () => {}, ...opts };
@@ -272,13 +289,29 @@ export class DiscourseForum implements ForumPort {
     return pauseWithin(this.opts.deps, range, signal);
   }
 
-  private async navigate(action: () => Promise<void>, signal: AbortSignal): Promise<void> {
-    if (this.lastNavAt !== null) {
-      const elapsed = this.opts.deps.clock.monotonic() - this.lastNavAt;
-      if (elapsed < TIMEOUTS.minNavGapMs) {
-        await this.opts.deps.sleeper.sleep(TIMEOUTS.minNavGapMs - elapsed, signal);
-      }
+  /** Extends the cooldown for navigations and clicks, widening `navGapMs` at most once per active cooldown. */
+  recordRateLimit(retryAfterSec: number): void {
+    const now = this.opts.deps.clock.monotonic();
+    const clamped = Math.max(1, retryAfterSec);
+    const waitSec = Math.min(MAX_RATE_LIMIT_WAIT_SEC, clamped + 2);
+    if (now >= this.cooldownUntil) {
+      this.navGapMs = Math.min(TIMEOUTS.maxNavGapMs, this.navGapMs + TIMEOUTS.navGapStepMs);
     }
+    this.cooldownUntil = Math.max(this.cooldownUntil, now + waitSec * 1_000);
+    this.lastRetryAfterSec = clamped;
+    this.rateLimitCount++;
+  }
+
+  private async waitUntilDeadline(deadline: () => number, signal: AbortSignal): Promise<void> {
+    for (;;) {
+      const remaining = deadline() - this.opts.deps.clock.monotonic();
+      if (remaining <= 0) return;
+      await this.opts.deps.sleeper.sleep(remaining, signal);
+    }
+  }
+
+  private async navigate(action: () => Promise<void>, signal: AbortSignal): Promise<void> {
+    await this.waitUntilDeadline(() => Math.max(this.cooldownUntil, this.lastNavAt !== null ? this.lastNavAt + this.navGapMs : 0), signal);
     try {
       await untilAbort(action(), signal);
     } catch (err) {
@@ -291,9 +324,41 @@ export class DiscourseForum implements ForumPort {
   }
 
   private async backoffRateLimit(limited: { retryAfterSec: number }, attempt: number, url: string, action: string, signal: AbortSignal): Promise<void> {
-    const waitSec = Math.min(MAX_RATE_LIMIT_WAIT_SEC, limited.retryAfterSec + 2 * attempt);
+    this.recordRateLimit(limited.retryAfterSec);
+    const now = this.opts.deps.clock.monotonic();
+    const waitMs = Math.min(MAX_RATE_LIMIT_WAIT_SEC, limited.retryAfterSec + 2 * attempt) * 1_000;
+    this.cooldownUntil = Math.max(this.cooldownUntil, now + waitMs);
+    const waitSec = Math.ceil((this.cooldownUntil - now) / 1_000);
     this.opts.warn('rate-limited', `Rate limited at ${url}; waiting ${waitSec}s before ${action} (${attempt}/${MAX_RATE_LIMIT_RETRIES})`);
-    await this.opts.deps.sleeper.sleep(waitSec * 1_000, signal);
+    await this.waitUntilDeadline(() => this.cooldownUntil, signal);
+  }
+
+  private async reloadAfterRateLimit(limited: { retryAfterSec: number }, attempt: number, url: string, signal: AbortSignal): Promise<void> {
+    await this.backoffRateLimit(limited, attempt, url, 'reload', signal);
+    await this.navigate(() => this.opts.page.reload('domcontentloaded'), signal);
+  }
+
+  private async clickRateLimitDismiss(signal: AbortSignal): Promise<void> {
+    if (!this.opts.rateLimitDialog || (await this.count(RATE_LIMIT_DIALOG_CONFIRM)) === 0) return;
+    await untilAbort(this.opts.rateLimitDialog.dismiss(), signal).catch(fallbackUnlessUnexpected(undefined));
+  }
+
+  private async reloadList(signal: AbortSignal): Promise<void> {
+    if (!this.listUrl) return;
+    await this.goto(this.listUrl, signal);
+    await this.appears(SELECTORS.topicRow, TIMEOUTS.listMs, signal);
+  }
+
+  /**
+   * When an in-app 429 alert modal is covering a signed-in page, cools down and dismisses it so it
+   * neither lingers on screen nor intercepts subsequent clicks.
+   */
+  private async dismissRateLimitDialog(signal: AbortSignal, attempt = 1): Promise<boolean> {
+    const limited = await this.detectRateLimit();
+    if (!limited) return false;
+    await this.backoffRateLimit(limited, attempt, this.opts.page.url(), 'dismiss', signal);
+    await this.clickRateLimitDismiss(signal);
+    return true;
   }
 
   private async goto(url: string, signal: AbortSignal, waitUntil: LoadState = 'domcontentloaded'): Promise<void> {
@@ -343,7 +408,9 @@ export class DiscourseForum implements ForumPort {
   }
 
   private async content(): Promise<Document> {
-    return parseDocument(await this.opts.page.content());
+    const doc = parseDocument(await this.opts.page.content());
+    if (this.unifiedNewView === null) this.unifiedNewView = readPreloadedUser(doc).unifiedNewView;
+    return doc;
   }
 
   private onSite(): boolean {
@@ -366,8 +433,9 @@ export class DiscourseForum implements ForumPort {
       const fromUrl = usernameFromUrl(this.opts.page.url());
       if (fromUrl) return fromUrl;
       const html = await this.opts.page.content().catch(fallbackUnlessUnexpected(''));
-      const fromPreloaded = usernameFromPreloaded(html);
-      if (fromPreloaded) return fromPreloaded;
+      const user = readPreloadedUser(html);
+      this.unifiedNewView ??= user.unifiedNewView;
+      if (user.username) return user.username;
     }
     await this.goto(this.url('/my/activity'), signal);
     return untilAbort(usernameOnPage(this.opts.page), signal);
@@ -422,13 +490,12 @@ export class DiscourseForum implements ForumPort {
    * waited out like a login, never reloading, and the page is judged again once the challenge is gone.
    * An in-app 429 rate-limit dialog or page is backed off and retried instead of failing the run.
    */
-  private async rendersPastChallenge(selector: string, timeout: number, signal: AbortSignal): Promise<boolean> {
+  private async rendersPastChallenge(selector: string, timeout: number, signal: AbortSignal, retries = { used: 0 }): Promise<boolean> {
     if (await this.appears(selector, timeout, signal)) return true;
-    for (let attempt = 1; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
+    while (retries.used < MAX_RATE_LIMIT_RETRIES) {
       const limited = await this.detectRateLimit();
       if (!limited) break;
-      await this.backoffRateLimit(limited, attempt, this.opts.page.url(), 'reload', signal);
-      await this.navigate(() => this.opts.page.reload('domcontentloaded'), signal);
+      await this.reloadAfterRateLimit(limited, ++retries.used, this.opts.page.url(), signal);
       if (await this.appears(selector, timeout, signal)) return true;
     }
     if (this.opts.headless || !(await this.challenged())) return false;
@@ -447,9 +514,9 @@ export class DiscourseForum implements ForumPort {
   }
 
   /** A list or categories page that never rendered: a challenge, rate limit, or lost session explains it better than "empty". */
-  private async explainMissingPage(): Promise<void> {
+  private async explainMissingPage(checkRateLimit = true): Promise<void> {
     if (await this.challenged()) throw new RunError('challenge-detected', `Challenge page at ${this.opts.page.url()}`);
-    if (await this.detectRateLimit()) throw new RunError('page-timeout', `Rate limited at ${this.opts.page.url()}`);
+    if (checkRateLimit && (await this.detectRateLimit())) throw new RunError('page-timeout', `Rate limited at ${this.opts.page.url()}`);
     if ((await this.count(SELECTORS.currentUser)) === 0) throw new RunError('needs-auth', `Signed out of ${this.site.displayName}`);
   }
 
@@ -465,9 +532,14 @@ export class DiscourseForum implements ForumPort {
 
   async collectTopics(category: Category, strategy: TopicStrategy, signal: AbortSignal): Promise<TopicBatch> {
     let last: TopicBatch | null = null;
+    let checkedNew = false;
     for (const source of strategy.lists ?? []) {
+      // Discourse's unified /l/new view (new_new_view_enabled) already merges new topics and unread replies,
+      // so querying /l/unread right after an empty /l/new only doubles cold-boot page loads.
+      if (source === 'unread' && checkedNew && this.unifiedNewView === true) continue;
       const batch = await this.openList(category, source, strategy.browseMode, signal);
       if (batch.topics.length > 0) return batch;
+      if (source === 'new') checkedNew = true;
       last = batch;
     }
     if (strategy.fallbackToCategory === false && last) return last;
@@ -484,11 +556,27 @@ export class DiscourseForum implements ForumPort {
     this.listUrl = listUrl;
     this.listSource = source;
     const rendered = source === 'category' ? SELECTORS.topicRow : `${SELECTORS.topicRow}, ${LIST_END}`;
-    if (!(await this.rendersPastChallenge(rendered, TIMEOUTS.listMs, signal)) || (await this.count(SELECTORS.topicRow)) === 0) {
-      await this.explainMissingPage();
+    const retries = { used: 0 };
+    for (;;) {
+      if (!(await this.rendersPastChallenge(rendered, TIMEOUTS.listMs, signal, retries))) {
+        await this.explainMissingPage();
+        return { category, source, topics: [] };
+      }
+      await this.pause(GLANCE, signal);
+      if ((await this.count(SELECTORS.topicRow)) > 0) {
+        await this.dismissRateLimitDialog(signal);
+        break;
+      }
+      const limited = await this.detectRateLimit();
+      if (limited && retries.used < MAX_RATE_LIMIT_RETRIES) {
+        await this.reloadAfterRateLimit(limited, ++retries.used, listUrl, signal);
+        continue;
+      }
+      if (limited) throw new RunError('page-timeout', `Rate limited at ${this.opts.page.url()}`);
+      await this.explainMissingPage(false);
+      if (this.unifiedNewView === null) await this.content().catch(fallbackUnlessUnexpected(null));
       return { category, source, topics: [] };
     }
-    await this.pause(GLANCE, signal);
     const topics: TopicCandidate[] = parseTopicList(await this.content())
       .filter((r) => r.id && r.hasTitleLink)
       .map((r) => ({
@@ -510,23 +598,56 @@ export class DiscourseForum implements ForumPort {
     const link = titleLinkSelector(topic.id);
     if ((await this.opts.page.count(link)) === 0) return { topic, entered: false, reason: 'row-not-on-list' };
     await this.visibility.whenVisible(signal);
-    try {
-      const { height } = await this.opts.page.viewportSize();
-      // A row already on screen below the site header is clicked where it is; any other is wheeled to the middle first.
-      await wheelToCenter(this.opts.page, link, height / 2 - TITLE_LINK_HEADER_PX, this.opts.deps, signal);
-      await untilAbort(this.opts.titleLinks.click(topic.id), signal);
-    } catch (err) {
-      // A row that never becomes clickable costs this topic only; the next candidate is on the same list.
-      if (err instanceof Error && err.name === 'TimeoutError') return { topic, entered: false, reason: 'click-failed' };
-      throw err;
+    let listChanged = await this.clearBlockingDialog(signal);
+
+    for (let attempt = 1; ; attempt++) {
+      await this.waitUntilDeadline(() => this.cooldownUntil, signal);
+      if (listChanged && (await this.opts.page.count(link)) === 0) return { topic, entered: false, reason: 'row-not-on-list' };
+      listChanged = false;
+      const rlBefore = this.rateLimitCount;
+      try {
+        const { height } = await this.opts.page.viewportSize();
+        // A row already on screen below the site header is clicked where it is; any other is wheeled to the middle first.
+        await wheelToCenter(this.opts.page, link, height / 2 - TITLE_LINK_HEADER_PX, this.opts.deps, signal);
+        await untilAbort(this.opts.titleLinks.click(topic.id), signal);
+      } catch (err) {
+        // A row that never becomes clickable costs this topic only; the next candidate is on the same list.
+        if (err instanceof Error && err.name === 'TimeoutError') {
+          if (attempt <= MAX_RATE_LIMIT_RETRIES && (await this.clearBlockingDialog(signal, attempt))) {
+            listChanged = true;
+            continue;
+          }
+          return { topic, entered: false, reason: 'click-failed' };
+        }
+        throw err;
+      }
+
+      const onTopic = await untilAbort(this.opts.page.waitForURL(topicUrlPattern(topic.id), { timeout: TIMEOUTS.enterUrlMs }).then(() => true, fallbackUnlessUnexpected(false)), signal);
+      const rendered = onTopic && (await this.appears(`${SELECTORS.floorWide}, ${SELECTORS.floorNarrow}, ${TOPIC_POST}`, TIMEOUTS.enterContentMs, signal));
+      if (rendered) {
+        if (this.rateLimitCount > rlBefore) await this.dismissRateLimitDialog(signal);
+        return { topic, entered: true };
+      }
+
+      const limited = (await this.detectRateLimit()) ?? (this.rateLimitCount > rlBefore ? { retryAfterSec: this.lastRetryAfterSec } : null);
+      if (limited && attempt <= MAX_RATE_LIMIT_RETRIES) {
+        await this.backoffRateLimit(limited, attempt, this.opts.page.url(), 'retry', signal);
+        await this.clickRateLimitDismiss(signal);
+        await this.backToList(topic.id, signal);
+        if (await this.detectRateLimit()) await this.reloadList(signal);
+        listChanged = true;
+        continue;
+      }
+
+      await this.backToList(topic.id, signal);
+      return { topic, entered: false, reason: onTopic ? 'topic-content-missing' : 'url-unchanged' };
     }
+  }
 
-    const onTopic = await untilAbort(this.opts.page.waitForURL(topicUrlPattern(topic.id), { timeout: TIMEOUTS.enterUrlMs }).then(() => true, fallbackUnlessUnexpected(false)), signal);
-    const rendered = onTopic && (await this.appears(`${SELECTORS.floorWide}, ${SELECTORS.floorNarrow}, ${TOPIC_POST}`, TIMEOUTS.enterContentMs, signal));
-    if (rendered) return { topic, entered: true };
-
-    await this.backToList(topic.id, signal);
-    return { topic, entered: false, reason: onTopic ? 'topic-content-missing' : 'url-unchanged' };
+  private async clearBlockingDialog(signal: AbortSignal, attempt = 1): Promise<boolean> {
+    if (!(await this.dismissRateLimitDialog(signal, attempt))) return false;
+    if (await this.detectRateLimit()) await this.reloadList(signal);
+    return true;
   }
 
   /**
@@ -555,8 +676,7 @@ export class DiscourseForum implements ForumPort {
       await untilAbort(this.opts.page.goBack('commit').catch(fallbackUnlessUnexpected(undefined)), signal);
       if (this.onList() && (await this.appears(SELECTORS.topicRow, TIMEOUTS.returnRowMs, signal))) return;
     }
-    await this.goto(this.listUrl, signal);
-    await this.appears(SELECTORS.topicRow, TIMEOUTS.listMs, signal);
+    await this.reloadList(signal);
   }
 
   async readTopic(visit: TopicVisit, strategy: ReadStrategy, signal: AbortSignal): Promise<ReadResult> {
@@ -597,6 +717,8 @@ export class DiscourseForum implements ForumPort {
         this.opts.warn('sort-lost', `Back on ${this.opts.page.url()} instead of ${this.listUrl}; reopening the sorted list`);
         await this.goto(this.listUrl, signal);
         onFiltered = await this.appears(listReady, TIMEOUTS.listMs, signal);
+      } else {
+        await this.dismissRateLimitDialog(signal);
       }
       if (!onFiltered || (await this.count(row)) === 0) return classifyReturn(visit.topic.unread, null);
       return classifyReturn(visit.topic.unread, { newTopicBadge: (await this.opts.page.count(`${row} ${SELECTORS.newTopicBadge}`)) > 0 });
@@ -613,6 +735,8 @@ export class DiscourseForum implements ForumPort {
       this.opts.warn('sort-lost', `Back on ${this.opts.page.url()} instead of ${this.listUrl}; reopening the sorted list`);
       await this.goto(this.listUrl, signal);
       found = await this.appears(row, TIMEOUTS.listMs, signal, 'visible');
+    } else {
+      await this.dismissRateLimitDialog(signal);
     }
     if (!found) return classifyReturn(visit.topic.unread, null);
     return classifyReturn(visit.topic.unread, { newTopicBadge: (await this.opts.page.count(`${row} ${SELECTORS.newTopicBadge}`)) > 0 });

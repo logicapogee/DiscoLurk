@@ -21,7 +21,7 @@ const WRITE_METHOD = /^(click|dblclick|fill|type|press|tap|check|uncheck|evaluat
 
 // The adapter reaches site pages only through ReadOnlyPage; Playwright's full Page, which can type,
 // click and run script, stays in the files that launch the browser or build the narrow inputs
-// (title-link click, like button, reply composer, B10 login form), plus the development-only
+// (title-link click, like button, reply composer, rate-limit dialog dismiss, B10 login form), plus the development-only
 // capture and selftest commands.
 describe('guard: no write paths to a site', () => {
   it('imports Playwright Page only where the browser is launched or wrapped', () => {
@@ -65,6 +65,7 @@ describe('guard: no write paths to a site', () => {
     const allowed = [
       /^packages\/site-discourse\/src\/session\.ts: return \{ click: \(topicId\) => .*titleLinkSelector\(topicId\)/,
       /^packages\/site-discourse\/src\/session\.ts: return \{ click: \(postNumber\) => .*likeButtonOf\(postNumber\)/,
+      /^packages\/site-discourse\/src\/session\.ts: return \{ dismiss: \(\) => .*RATE_LIMIT_DIALOG_CONFIRM/,
       /^packages\/site-discourse\/src\/session\.ts: open: .*SELECTORS\.replyOpen/,
       /^packages\/site-discourse\/src\/session\.ts: fill: \(kind, text\) => .*EDITOR_SELECTORS\[kind\]/,
       /^packages\/site-discourse\/src\/session\.ts: submit: .*SELECTORS\.replySubmit/,

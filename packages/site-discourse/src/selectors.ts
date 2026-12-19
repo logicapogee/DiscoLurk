@@ -110,6 +110,7 @@ export const CHALLENGE_TITLE = /just a moment|attention required|请稍候/i;
 
 /** Discourse error dialogs / banners where an in-app 429 rate-limit message appears. */
 export const RATE_LIMIT_DIALOG = '.dialog-body, .modal-body, .alert-error';
+export const RATE_LIMIT_DIALOG_CONFIRM = '#dialog-holder .dialog-footer .btn-primary, .dialog-container .dialog-footer .btn-primary, .d-modal__footer .btn-primary';
 
 /**
  * Not from the selector table: the header's sign-in control rendered only for anonymous visitors

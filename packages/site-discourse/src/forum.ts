@@ -290,16 +290,17 @@ export class DiscourseForum implements ForumPort {
   }
 
   /** Extends the cooldown for navigations and clicks, widening `navGapMs` at most once per active cooldown. */
-  recordRateLimit(retryAfterSec: number): void {
+  recordRateLimit(retryAfterSec: number, attempt = 1): number {
     const now = this.opts.deps.clock.monotonic();
     const clamped = Math.max(1, retryAfterSec);
-    const waitSec = Math.min(MAX_RATE_LIMIT_WAIT_SEC, clamped + 2);
+    const waitSec = Math.min(MAX_RATE_LIMIT_WAIT_SEC, clamped + 2 * attempt);
     if (now >= this.cooldownUntil) {
       this.navGapMs = Math.min(TIMEOUTS.maxNavGapMs, this.navGapMs + TIMEOUTS.navGapStepMs);
     }
     this.cooldownUntil = Math.max(this.cooldownUntil, now + waitSec * 1_000);
     this.lastRetryAfterSec = clamped;
     this.rateLimitCount++;
+    return Math.ceil((this.cooldownUntil - now) / 1_000);
   }
 
   private async waitUntilDeadline(deadline: () => number, signal: AbortSignal): Promise<void> {
@@ -324,11 +325,7 @@ export class DiscourseForum implements ForumPort {
   }
 
   private async backoffRateLimit(limited: { retryAfterSec: number }, attempt: number, url: string, action: string, signal: AbortSignal): Promise<void> {
-    this.recordRateLimit(limited.retryAfterSec);
-    const now = this.opts.deps.clock.monotonic();
-    const waitMs = Math.min(MAX_RATE_LIMIT_WAIT_SEC, limited.retryAfterSec + 2 * attempt) * 1_000;
-    this.cooldownUntil = Math.max(this.cooldownUntil, now + waitMs);
-    const waitSec = Math.ceil((this.cooldownUntil - now) / 1_000);
+    const waitSec = this.recordRateLimit(limited.retryAfterSec, attempt);
     this.opts.warn('rate-limited', `Rate limited at ${url}; waiting ${waitSec}s before ${action} (${attempt}/${MAX_RATE_LIMIT_RETRIES})`);
     await this.waitUntilDeadline(() => this.cooldownUntil, signal);
   }

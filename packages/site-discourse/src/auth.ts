@@ -105,11 +105,6 @@ export function usernameFromPreloaded(html: string): string | null {
   return readPreloadedUser(html).username;
 }
 
-/** Whether Discourse's unified `/l/new` view (merging new topics and unread replies) is enabled for the signed-in user. */
-export function unifiedNewViewFromPreloaded(html: string): boolean | null {
-  return readPreloadedUser(html).unifiedNewView;
-}
-
 /**
  * The username of the page a `/my/...` address landed on: its `/u/<name>` address, else the profile
  * header's username. The avatar's title is empty on some sites, so it is never read.

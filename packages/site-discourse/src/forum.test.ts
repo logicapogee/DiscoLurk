@@ -7,7 +7,7 @@ import { fixtureSite, VirtualTime } from '@disco-lurk/core/testing';
 import { classifyReturn, discoveredCategories, DiscourseForum, listUrlFor, navigationFailure, parseRateLimit, sortKept } from './forum';
 import { expectedMiss, type ReadOnlyPage } from './page';
 import { StaticPage, timeoutError } from './testing';
-import { unifiedNewViewFromPreloaded, usernameFromPreloaded, usernameFromUrl } from './auth';
+import { readPreloadedUser, usernameFromPreloaded, usernameFromUrl } from './auth';
 import { WHEEL } from './wheel';
 import { loginForm, timingsReceipt, timingsUrlOf } from './session';
 import { parseTimingsBody } from './parse';
@@ -487,7 +487,7 @@ describe('Discourse 429 rate-limit detection and backoff', () => {
   it('skips redundant /l/unread when #data-preloaded reports unified new_new_view_enabled', async () => {
     const preloaded = JSON.stringify({ currentUser: JSON.stringify({ id: 1, username: 'Meow', new_new_view_enabled: true }) });
     const emptyUnified = `<div id="data-preloaded" data-preloaded='${preloaded}'></div><header><a id="current-user"></a></header><footer class="topic-list-bottom"></footer>`;
-    expect(unifiedNewViewFromPreloaded(emptyUnified)).toBe(true);
+    expect(readPreloadedUser(emptyUnified).unifiedNewView).toBe(true);
     const page = new StaticPage('https://time.fly/', emptyUnified);
     page.onNavigate = (_kind, url) => {
       page.address = url ?? page.address;

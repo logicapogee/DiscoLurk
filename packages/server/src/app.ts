@@ -191,6 +191,11 @@ export function createApp(deps: AppDeps): LurkApp {
     const holder = await deps.lockHolder(profiles.dirOf(id));
     if (holder !== null) throw new HttpError(409, 'profile-locked', `Profile ${id} is held by PID ${holder}`);
   };
+  const updateSettings = async (patch: Partial<Settings>) => {
+    const next = await settings.update(patch);
+    hub.publish({ type: 'settings', settings: next });
+    return next;
+  };
   const ctx: AppContext = {
     clock: deps.clock,
     dataDir: deps.dataDir,
@@ -231,6 +236,7 @@ export function createApp(deps: AppDeps): LurkApp {
     },
     recordHealth,
     publishProfiles,
+    updateSettings,
     async startPreset(presetId) {
       const preset = presets.get(presetId);
       if (!preset) throw new HttpError(404, 'unknown-preset', `Unknown preset ${presetId}`);
@@ -238,10 +244,7 @@ export function createApp(deps: AppDeps): LurkApp {
       await requireProfile(preset.profileId);
       await requireFree(preset.profileId);
       const run = runs.startPreset(deps.headlessOnly ? { ...preset, browserMode: 'headless' } : preset);
-      if (settings.get().currentPresetId !== presetId) {
-        const next = await settings.update({ currentPresetId: presetId });
-        hub.publish({ type: 'settings', settings: next });
-      }
+      if (settings.get().currentPresetId !== presetId) await updateSettings({ currentPresetId: presetId });
       return run;
     },
     async runLog(runId, types) {
@@ -274,11 +277,7 @@ export function createApp(deps: AppDeps): LurkApp {
     {
       method: 'PUT',
       path: '/settings',
-      handle: async ({ body }) => {
-        const next = await settings.update(parseBody(settingsPatchSchema, body) as Partial<Settings>);
-        hub.publish({ type: 'settings', settings: next });
-        return ok(next);
-      },
+      handle: async ({ body }) => ok(await updateSettings(parseBody(settingsPatchSchema, body) as Partial<Settings>)),
     },
     {
       method: 'POST',

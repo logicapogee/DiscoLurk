@@ -1,5 +1,5 @@
 import type { Clock, ProfileHealth, ProfileId } from '@disco-lurk/core';
-import type { ActiveRun, LoggedEvent } from '../contract';
+import type { ActiveRun, LoggedEvent, Settings } from '../contract';
 import type { EventHub } from '../hub';
 import type { LoginManager } from '../logins';
 import type { NotificationChannelStore, NotificationDispatcher } from '../notifications';
@@ -36,6 +36,8 @@ export interface AppContext {
   /** Stores a health check and reloads its site's categories. */
   recordHealth(health: ProfileHealth): Promise<void>;
   publishProfiles(): Promise<void>;
+  /** Persists a settings patch and broadcasts the updated settings frame. */
+  updateSettings(patch: Partial<Settings>): Promise<Settings>;
   startPreset(presetId: string): Promise<ActiveRun>;
   /** The run's stored events, optionally only some types; lines a crash cut short are skipped and logged. */
   runLog(runId: string, types: readonly string[] | null): Promise<{ events: LoggedEvent[]; skipped: number }>;

@@ -28,6 +28,60 @@ function loadProviders(api: Api): Promise<NotificationProviderDescriptor[]> {
   return pending;
 }
 
+const IMPLICIT_TLS_PORTS = new Set([465, 2465]);
+const STARTTLS_PORTS = new Set([587, 2587]);
+
+function syncCustomEmailPortAndTls(next: Record<string, unknown>, key: string, val: unknown): Record<string, unknown> {
+  if (key === 'EMAIL_PORT') {
+    const port = typeof val === 'number' ? val : Number(val);
+    if (IMPLICIT_TLS_PORTS.has(port)) {
+      next.EMAIL_SECURE = true;
+      next.EMAIL_REQUIRE_TLS = false;
+    } else if (STARTTLS_PORTS.has(port)) {
+      next.EMAIL_SECURE = false;
+      next.EMAIL_REQUIRE_TLS = true;
+    } else if (port === 25) {
+      next.EMAIL_SECURE = false;
+      next.EMAIL_REQUIRE_TLS = false;
+    }
+    return next;
+  }
+  const currentPort = typeof next.EMAIL_PORT === 'number' ? next.EMAIL_PORT : Number(next.EMAIL_PORT);
+  if (key === 'EMAIL_SECURE') {
+    if (val === true) {
+      next.EMAIL_REQUIRE_TLS = false;
+      if (currentPort === 587 || currentPort === 25 || !next.EMAIL_PORT) next.EMAIL_PORT = 465;
+      else if (currentPort === 2587) next.EMAIL_PORT = 2465;
+    } else if (val === false) {
+      if (currentPort === 465) {
+        next.EMAIL_PORT = 587;
+        next.EMAIL_REQUIRE_TLS = true;
+      } else if (currentPort === 2465) {
+        next.EMAIL_PORT = 2587;
+        next.EMAIL_REQUIRE_TLS = true;
+      }
+    }
+    return next;
+  }
+  if (key === 'EMAIL_REQUIRE_TLS' && val === true) {
+    next.EMAIL_SECURE = false;
+    if (currentPort === 465) next.EMAIL_PORT = 587;
+    else if (currentPort === 2465) next.EMAIL_PORT = 2587;
+  }
+  return next;
+}
+
+function effectiveConfigValue(type: string, config: Record<string, unknown>, key: string): unknown {
+  const val = config[key];
+  if (val !== undefined || type !== 'CustomEmail') return val;
+  const port = typeof config.EMAIL_PORT === 'number' ? config.EMAIL_PORT : Number(config.EMAIL_PORT);
+  if (!Number.isFinite(port)) return val;
+  const secure = typeof config.EMAIL_SECURE === 'boolean' ? config.EMAIL_SECURE : IMPLICIT_TLS_PORTS.has(port);
+  if (key === 'EMAIL_SECURE') return secure;
+  if (key === 'EMAIL_REQUIRE_TLS') return !secure && port !== 25;
+  return val;
+}
+
 function blankChannel(provider?: NotificationProviderDescriptor): NotificationChannel {
   const type = provider?.type ?? 'Bark';
   const config: Record<string, unknown> = {};
@@ -263,6 +317,9 @@ function ChannelForm(props: {
     const next = { ...(draft[section] ?? {}) };
     if (val === undefined || val === '') delete next[key];
     else next[key] = val;
+    if (section === 'config' && draft.type === 'CustomEmail') {
+      syncCustomEmailPortAndTls(next, key, val);
+    }
     setDraft({ ...draft, [section]: next });
   };
 
@@ -366,7 +423,12 @@ function ChannelForm(props: {
       {!jsonDraft && provider ? (
         <>
           {provider.configFields.map((f) => (
-            <SchemaFieldInput key={f.key} field={f} value={draft.config[f.key]} onChange={(v) => updateMap('config', f.key, v)} />
+            <SchemaFieldInput
+              key={f.key}
+              field={f}
+              value={effectiveConfigValue(draft.type, draft.config, f.key)}
+              onChange={(v) => updateMap('config', f.key, v)}
+            />
           ))}
           {requiredOptions.map((f) => (
             <SchemaFieldInput key={f.key} field={f} value={draft.option?.[f.key]} onChange={(v) => updateMap('option', f.key, v)} />

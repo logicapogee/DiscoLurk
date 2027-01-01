@@ -22,7 +22,7 @@ export { DEFAULT_TRIGGERS };
 const SEND_TIMEOUT_MS = 20_000;
 const SETTLE_TIMEOUT_MS = 5_000;
 
-const SECRET_KEY_PATTERN = /(TOKEN|SECRET|PASS|KEY|WEBHOOK|AUTH|SENDKEY|APIKEY)/i;
+const SECRET_KEY_PATTERN = /(TOKEN|SECRET|PASS|KEY|WEBHOOK|AUTH(?!_USER\b)|SENDKEY|APIKEY)/i;
 
 const FEATURED_ORDER = [
   'Bark',
@@ -119,6 +119,126 @@ const FEISHU_WEBHOOK_CONFIG_SCHEMA: RawSchema = {
   },
 };
 
+const CUSTOM_EMAIL_CONFIG_SCHEMA: RawSchema = {
+  EMAIL_HOST: {
+    type: 'string',
+    title: 'SMTP 服务器',
+    description: 'SMTP 服务器域名，例如 smtp.qq.com、email-smtp.us-east-1.amazonaws.com',
+    required: true,
+  },
+  EMAIL_PORT: {
+    type: 'number',
+    title: 'SMTP 端口',
+    description: '常见端口：465（隐式 TLS）、587（STARTTLS）',
+    required: true,
+    default: 465,
+  },
+  EMAIL_AUTH_USER: {
+    type: 'string',
+    title: 'SMTP 用户名',
+    description: 'SMTP 认证账号；普通邮箱（QQ/163/Gmail 等）填邮箱地址，Amazon SES / SendGrid 等填 SMTP Username',
+    required: true,
+  },
+  EMAIL_AUTH_PASS: {
+    type: 'string',
+    title: 'SMTP 密码 / 授权码',
+    description: 'SMTP 登录密码或邮箱授权码',
+    required: true,
+  },
+  EMAIL_FROM_ADDRESS: {
+    type: 'string',
+    title: '发件人地址 (From)',
+    description: '可选，邮件显示的发件邮箱；留空时默认使用 SMTP 用户名。使用 Amazon SES、SendGrid 等用户名非邮箱的服务时必须填写已验证的发件地址',
+    required: false,
+  },
+  EMAIL_TO_ADDRESS: {
+    type: 'string',
+    title: '收件人邮箱',
+    description: '接收通知的邮箱地址',
+    required: true,
+  },
+  EMAIL_TYPE: {
+    type: 'select',
+    title: '邮件格式',
+    description: '通知正文发送格式',
+    required: true,
+    default: 'text',
+    options: [
+      { label: '文本', value: 'text' },
+      { label: 'HTML', value: 'html' },
+    ],
+  },
+  EMAIL_SECURE: {
+    type: 'boolean',
+    title: '使用隐式 TLS (SSL)',
+    description: '是否使用隐式 TLS（SSL）；与端口自动关联（465/2465 开启，587/2587/25 关闭）',
+    required: false,
+    default: true,
+  },
+  EMAIL_REQUIRE_TLS: {
+    type: 'boolean',
+    title: '强制 STARTTLS',
+    description: '非隐式 TLS 时强制 STARTTLS 加密；与端口自动关联（587/2587 开启，465/2465 自动关闭）',
+    required: false,
+    default: false,
+  },
+  EMAIL_ALLOW_ADVANCED_OPTIONS: {
+    type: 'boolean',
+    title: '允许高级邮件选项',
+    description: '开启后 option 可透传完整的 nodemailer Mail.Options（含 attachments、headers 等），仅限调用方完全可信时使用；默认关闭',
+    required: false,
+    default: false,
+  },
+};
+
+const CUSTOM_EMAIL_OPTION_SCHEMA: RawSchema = {
+  from: {
+    type: 'string',
+    title: '覆盖发件人地址 (From)',
+    description: '可选，优先级高于上方「发件人地址」；一般直接填上方「发件人地址」即可',
+    required: false,
+  },
+  to: {
+    type: 'string',
+    title: '覆盖收件人邮箱 (To)',
+    description: '可选，覆盖上方「收件人邮箱」',
+    required: false,
+  },
+  subject: {
+    type: 'string',
+    title: '覆盖邮件主题',
+    description: '可选，留空时自动使用通知标题',
+    required: false,
+  },
+  text: {
+    type: 'string',
+    title: '覆盖纯文本内容',
+    description: '可选，留空时自动使用通知正文',
+    required: false,
+  },
+  html: {
+    type: 'string',
+    title: '覆盖 HTML 内容',
+    description: '可选，邮件格式为 HTML 时覆盖通知正文',
+    required: false,
+  },
+};
+
+/**
+ * `push-all-in-one`'s CustomEmail checks `response.includes("250 OK")` case-sensitively, so RFC-valid
+ * servers like Amazon SES (`250 Ok ...`), Postfix (`250 2.0.0 Ok`), and Mailgun (`250 Great success`)
+ * come back as a synthetic HTTP 500 despite nodemailer reporting an accepted 2xx delivery.
+ */
+function isCustomEmailAccepted(data: unknown): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const info = data as { accepted?: unknown; rejected?: unknown; response?: unknown };
+  const accepted = Array.isArray(info.accepted) ? info.accepted : [];
+  const rejected = Array.isArray(info.rejected) ? info.rejected : [];
+  const response = typeof info.response === 'string' ? info.response.trim() : '';
+  if (accepted.length === 0 || rejected.length > 0) return false;
+  return /^2\d\d(?:\s|-|$)/.test(response);
+}
+
 type ResponseChecker = (obj: Record<string, unknown>) => string | null;
 
 const codeMustBe =
@@ -166,6 +286,13 @@ const RESPONSE_CHECKS: Readonly<Record<string, ResponseChecker>> = {
       ? String(obj.message ?? obj.wording ?? `retcode=${obj.retcode}`)
       : null,
   XiZhi: (obj) => (typeof obj.code === 'number' && obj.code !== 200 && obj.code !== 0 ? String(obj.msg ?? `code=${obj.code}`) : null),
+  CustomEmail: (obj) => {
+    const rejected = Array.isArray(obj.rejected) ? obj.rejected : [];
+    if (rejected.length > 0) return `收件人被拒收：${rejected.map(String).join(', ')}`;
+    const accepted = Array.isArray(obj.accepted) ? obj.accepted : null;
+    if (accepted && accepted.length === 0) return String(obj.response ?? 'SMTP 服务器未接受任何收件人');
+    return null;
+  },
 };
 
 async function postJson(url: string, payload: unknown, extraHeaders?: Record<string, string>): Promise<SendResponse<unknown>> {
@@ -280,19 +407,40 @@ function getProviders(): Map<string, ProviderSpec> {
   for (const type of Object.keys(PushAllInOne) as PushType[]) {
     const Ctor = PushAllInOne[type];
     const label = type === 'Feishu' ? '飞书应用' : Ctor.namespace;
+    const isCustomEmail = type === 'CustomEmail';
     map.set(type, {
       type,
       label,
       featured: FEATURED_SET.has(type),
-      configSchema: Ctor.configSchema as unknown as RawSchema,
-      optionSchema: Ctor.optionSchema as unknown as RawSchema,
+      configSchema: isCustomEmail ? CUSTOM_EMAIL_CONFIG_SCHEMA : (Ctor.configSchema as unknown as RawSchema),
+      optionSchema: isCustomEmail ? CUSTOM_EMAIL_OPTION_SCHEMA : (Ctor.optionSchema as unknown as RawSchema),
       async send(title, body, config, option) {
+        let ctorConfig = config;
+        let sendOption = option;
+        if (isCustomEmail) {
+          const { EMAIL_FROM_ADDRESS, ...restConfig } = config;
+          const port = Number(restConfig.EMAIL_PORT);
+          const secure =
+            typeof restConfig.EMAIL_SECURE === 'boolean' ? restConfig.EMAIL_SECURE : port === 465 || port === 2465;
+          const requireTLS =
+            typeof restConfig.EMAIL_REQUIRE_TLS === 'boolean' ? restConfig.EMAIL_REQUIRE_TLS : !secure && port !== 25;
+          ctorConfig = { ...restConfig, EMAIL_SECURE: secure, EMAIL_REQUIRE_TLS: requireTLS };
+          const fromAddress = typeof EMAIL_FROM_ADDRESS === 'string' ? EMAIL_FROM_ADDRESS.trim() : '';
+          const hasOptionFrom = typeof option?.from === 'string' && option.from.trim() !== '';
+          if (fromAddress && !hasOptionFrom) {
+            sendOption = { ...option, from: fromAddress };
+          }
+        }
         const instance = new (Ctor as unknown as new (cfg: Record<string, unknown>) => {
           send(t: string, d?: string, o?: Record<string, unknown>): Promise<SendResponse<unknown>>;
           [Symbol.dispose]?: () => void;
-        })(config);
+        })(ctorConfig);
         try {
-          return await instance.send(title, body, option);
+          const res = await instance.send(title, body, sendOption);
+          if (isCustomEmail && res.status === 500 && isCustomEmailAccepted(res.data)) {
+            return { ...res, status: 200, statusText: 'OK' };
+          }
+          return res;
         } finally {
           instance[Symbol.dispose]?.();
         }
@@ -411,6 +559,9 @@ export function normalizeChannelPayload(
 
 /** Returns an error message when HTTP status or a provider's HTTP-200 JSON body reports failure, else `null`. */
 export function inspectSendResponse(type: string, res: SendResponse<unknown>): string | null {
+  if (type === 'CustomEmail' && res.status === 500 && isCustomEmailAccepted(res.data)) {
+    return null;
+  }
   if (typeof res.status === 'number' && (res.status < 200 || res.status >= 300)) {
     const detail = formatErrorData(res.data);
     return `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}${detail ? `: ${detail}` : ''}`;

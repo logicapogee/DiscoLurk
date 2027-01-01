@@ -591,6 +591,72 @@ describe('spec pages', () => {
     await waitFor(() => expect(api.saveNotificationChannel).toHaveBeenCalledTimes(1));
     await screen.findByText('我的 iPhone');
   });
+
+  it('auto-links CustomEmail port with implicit TLS (SSL) and STARTTLS toggles', async () => {
+    const providers = [
+      {
+        type: 'CustomEmail',
+        label: '自定义邮件',
+        featured: true,
+        configFields: [
+          { key: 'EMAIL_HOST', type: 'string' as const, title: 'SMTP 服务器', required: true },
+          { key: 'EMAIL_PORT', type: 'number' as const, title: 'SMTP 端口', required: true, default: 465 },
+          { key: 'EMAIL_AUTH_USER', type: 'string' as const, title: 'SMTP 用户名', required: true },
+          { key: 'EMAIL_AUTH_PASS', type: 'string' as const, title: 'SMTP 密码 / 授权码', required: true, secret: true },
+          { key: 'EMAIL_SECURE', type: 'boolean' as const, title: '使用隐式 TLS (SSL)', required: false, default: true },
+          { key: 'EMAIL_REQUIRE_TLS', type: 'boolean' as const, title: '强制 STARTTLS', required: false, default: false },
+        ],
+        optionFields: [],
+      },
+    ];
+    const api = {
+      ...fakeApi(),
+      doctor: vi.fn(async () => ({ version: 'x', platform: 'p', arch: 'a', generatedAt: at, checks: [] })),
+      notificationProviders: vi.fn(async () => providers),
+      saveNotificationChannel: vi.fn(async (ch) => [{ ...ch, source: 'file' as const }]),
+    };
+    mount(api as never, () => h(SettingsPage, { onTokenRotated: () => {} }), { notifications: [] });
+
+    await waitFor(() => expect(api.notificationProviders).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole('button', { name: copy.notifications.add }));
+    const portInput = (await screen.findByLabelText('SMTP 端口')) as HTMLInputElement;
+    const sslToggle = screen.getByRole('switch', { name: '使用隐式 TLS (SSL)' }) as HTMLInputElement;
+    const startTlsToggle = screen.getByRole('switch', { name: '强制 STARTTLS' }) as HTMLInputElement;
+
+    // Default port 465 -> implicit TLS on, STARTTLS off.
+    expect(portInput.value).toBe('465');
+    expect(sslToggle.checked).toBe(true);
+    expect(startTlsToggle.checked).toBe(false);
+
+    // Switching port to 587 disables implicit TLS and enables STARTTLS.
+    fireEvent.input(portInput, { target: { value: '587' } });
+    expect(sslToggle.checked).toBe(false);
+    expect(startTlsToggle.checked).toBe(true);
+
+    // Switching port to 25 disables both.
+    fireEvent.input(portInput, { target: { value: '25' } });
+    expect(sslToggle.checked).toBe(false);
+    expect(startTlsToggle.checked).toBe(false);
+
+    // Turning on implicit TLS switches standard port to 465 and keeps STARTTLS off.
+    fireEvent.click(sslToggle);
+    expect(portInput.value).toBe('465');
+    expect(sslToggle.checked).toBe(true);
+    expect(startTlsToggle.checked).toBe(false);
+
+    // Turning on STARTTLS switches port 465 -> 587 and disables implicit TLS.
+    fireEvent.click(startTlsToggle);
+    expect(portInput.value).toBe('587');
+    expect(sslToggle.checked).toBe(false);
+    expect(startTlsToggle.checked).toBe(true);
+
+    // Custom port is preserved when toggling TLS flags.
+    fireEvent.input(portInput, { target: { value: '2525' } });
+    fireEvent.click(sslToggle);
+    expect(portInput.value).toBe('2525');
+    expect(sslToggle.checked).toBe(true);
+    expect(startTlsToggle.checked).toBe(false);
+  });
 });
 
 describe('log panel', () => {

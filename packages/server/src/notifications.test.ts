@@ -1,4 +1,5 @@
 import { mkdtempSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptyStats, type RunResult } from '@disco-lurk/core';
@@ -43,6 +44,23 @@ describe('notifications providers & validation', () => {
     const telegram = providers.find((p) => p.type === 'Telegram')!;
     expect(telegram.configFields.find((f) => f.key === 'TELEGRAM_BOT_TOKEN')?.secret).toBe(true);
     expect(telegram.configFields.find((f) => f.key === 'TELEGRAM_CHAT_ID')?.secret).toBeUndefined();
+
+    const email = providers.find((p) => p.type === 'CustomEmail')!;
+    const authUser = email.configFields.find((f) => f.key === 'EMAIL_AUTH_USER');
+    const authPass = email.configFields.find((f) => f.key === 'EMAIL_AUTH_PASS');
+    const fromConfig = email.configFields.find((f) => f.key === 'EMAIL_FROM_ADDRESS');
+    const fromOption = email.optionFields.find((f) => f.key === 'from');
+    const secureField = email.configFields.find((f) => f.key === 'EMAIL_SECURE');
+    const startTlsField = email.configFields.find((f) => f.key === 'EMAIL_REQUIRE_TLS');
+    expect(authUser?.title).toBe('SMTP 用户名');
+    expect(authUser?.secret).toBeUndefined();
+    expect(authPass?.secret).toBe(true);
+    expect(fromConfig?.title).toBe('发件人地址 (From)');
+    expect(fromConfig?.required).toBe(false);
+    expect(fromOption?.title).toBe('覆盖发件人地址 (From)');
+    expect(authUser?.title).not.toBe(fromOption?.title);
+    expect(secureField?.default).toBe(true);
+    expect(startTlsField?.default).toBe(false);
   });
 
   it('resolves Bark endpoints from both raw device key and full push URLs', () => {
@@ -78,6 +96,141 @@ describe('notifications providers & validation', () => {
     expect(inspectSendResponse('Dingtalk', { status: 200, statusText: 'OK', data: { errcode: 310000, errmsg: 'sign not match' } })).toBe('sign not match');
     expect(inspectSendResponse('PushPlus', { status: 200, statusText: 'OK', data: { code: 900, msg: 'invalid token' } })).toBe('invalid token');
     expect(inspectSendResponse('FeishuWebhook', { status: 200, statusText: 'OK', data: { code: 19021, msg: 'sign match fail' } })).toBe('sign match fail');
+
+    // Amazon SES / Postfix / Mailgun return lowercase "250 Ok" or non-"250 OK" 2xx banners,
+    // which push-all-in-one wraps as synthetic HTTP 500 despite nodemailer reporting an accepted send.
+    expect(
+      inspectSendResponse('CustomEmail', {
+        status: 500,
+        statusText: 'Internal Server Error',
+        data: {
+          accepted: ['12345@gmail.com'],
+          rejected: [],
+          response: '250 Ok 010601a2cba0b18f-724dce26-26c1-48e4',
+        },
+      }),
+    ).toBeNull();
+    expect(
+      inspectSendResponse('CustomEmail', {
+        status: 500,
+        statusText: 'Internal Server Error',
+        data: { accepted: ['a@b.com'], rejected: [], response: '250 2.0.0 Ok: queued as 12345' },
+      }),
+    ).toBeNull();
+    expect(
+      inspectSendResponse('CustomEmail', {
+        status: 500,
+        statusText: 'Internal Server Error',
+        data: { accepted: [], rejected: ['bad@b.com'], response: '550 Message rejected' },
+      }),
+    ).toContain('HTTP 500');
+    expect(
+      inspectSendResponse('CustomEmail', {
+        status: 200,
+        statusText: 'OK',
+        data: { accepted: ['ok@b.com'], rejected: ['bad@b.com'], response: '250 OK' },
+      }),
+    ).toContain('bad@b.com');
+  });
+
+  it('sends CustomEmail through SES-style SMTP (250 Ok) with separate SMTP username and From address', async () => {
+    const captured: Array<{ authUser: string; mailFrom: string }> = [];
+    const server = createServer((socket) => {
+      let buf = '';
+      let inData = false;
+      let authStep = 0;
+      let authUser = '';
+      let mailFrom = '';
+      socket.write('220 email-smtp.mock.local ESMTP\r\n');
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        while (true) {
+          if (inData) {
+            const endIdx = buf.indexOf('\r\n.\r\n');
+            if (endIdx === -1) break;
+            buf = buf.slice(endIdx + 5);
+            inData = false;
+            captured.push({ authUser, mailFrom });
+            socket.write('250 Ok 010601a2cba0b18f-724dce26-26c1-48e4\r\n');
+            continue;
+          }
+          const nl = buf.indexOf('\r\n');
+          if (nl === -1) break;
+          const line = buf.slice(0, nl);
+          buf = buf.slice(nl + 2);
+          const upper = line.toUpperCase();
+          if (authStep === 1) {
+            authUser = Buffer.from(line, 'base64').toString('utf8');
+            authStep = 2;
+            socket.write('334 UGFzc3dvcmQ6\r\n');
+          } else if (authStep === 2) {
+            authStep = 0;
+            socket.write('235 Authentication successful\r\n');
+          } else if (upper.startsWith('EHLO') || upper.startsWith('HELO')) {
+            socket.write('250-email-smtp.mock.local\r\n250-8BITMIME\r\n250 AUTH PLAIN LOGIN\r\n');
+          } else if (upper.startsWith('AUTH PLAIN')) {
+            const b64 = line.split(/\s+/)[2] ?? '';
+            const parts = Buffer.from(b64, 'base64').toString('utf8').split('\0');
+            authUser = parts[1] ?? '';
+            socket.write('235 Authentication successful\r\n');
+          } else if (upper.startsWith('AUTH LOGIN')) {
+            authStep = 1;
+            socket.write('334 VXNlcm5hbWU6\r\n');
+          } else if (upper.startsWith('MAIL FROM:')) {
+            mailFrom = line.slice(10).trim();
+            socket.write('250 Ok\r\n');
+          } else if (upper.startsWith('RCPT TO:')) {
+            socket.write('250 Ok\r\n');
+          } else if (upper === 'DATA') {
+            inData = true;
+            socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
+          } else if (upper === 'QUIT') {
+            socket.write('221 Bye\r\n');
+            socket.end();
+          } else {
+            socket.write('250 Ok\r\n');
+          }
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const baseConfig = {
+        EMAIL_HOST: '127.0.0.1',
+        EMAIL_PORT: port,
+        EMAIL_AUTH_USER: 'AKIAIOSFODNN7EXAMPLE',
+        EMAIL_AUTH_PASS: 'ses-smtp-secret',
+        EMAIL_TO_ADDRESS: '12345@gmail.com',
+        EMAIL_TYPE: 'text',
+        EMAIL_SECURE: false,
+        EMAIL_REQUIRE_TLS: false,
+      };
+
+      // EMAIL_FROM_ADDRESS sets the From address while authenticating with EMAIL_AUTH_USER.
+      await defaultNotificationSender(
+        { type: 'CustomEmail', config: { ...baseConfig, EMAIL_FROM_ADDRESS: 'notify@verified.example.com' } },
+        '测试标题',
+        '测试正文',
+      );
+      // option.from continues to work and takes precedence over EMAIL_FROM_ADDRESS.
+      await defaultNotificationSender(
+        {
+          type: 'CustomEmail',
+          config: { ...baseConfig, EMAIL_FROM_ADDRESS: 'notify@verified.example.com' },
+          option: { from: 'override@verified.example.com' },
+        },
+        '测试标题',
+        '测试正文',
+      );
+
+      expect(captured).toEqual([
+        { authUser: 'AKIAIOSFODNN7EXAMPLE', mailFrom: '<notify@verified.example.com>' },
+        { authUser: 'AKIAIOSFODNN7EXAMPLE', mailFrom: '<override@verified.example.com>' },
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('sends Bark and FeishuWebhook payloads over fetch', async () => {

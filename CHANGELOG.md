@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.3.1
+
+- 运行页新增预设管理操作：支持单独「保存预设」、未保存标记提示、行内重命名及二次确认删除预设
+- 修复自定义邮件（CustomEmail）在 Amazon SES 等返回 `250 Ok` 响应码的 SMTP 服务下被误判为发送失败（HTTP 500）的问题
+- 优化自定义邮件配置项：区分「SMTP 用户名」与「发件人地址 (From)」（用户名不再以密码框隐藏），并实现 SMTP 端口与隐式 TLS (SSL) / 强制 STARTTLS 开关的双向自动关联
+
 ## 0.3.0
 
 从本版起，macOS 桌面应用和命令行工具仅提供 Apple 芯片版本。Intel Mac 用户仍可下载 [v0.2.3](https://github.com/logicapogee/DiscoLurk/releases/tag/v0.2.3)。
